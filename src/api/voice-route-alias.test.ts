@@ -129,6 +129,27 @@ describe('voice routes answer under both prefixes', () => {
     expect((await status()).capabilities.videoConversation).toBeUndefined()
   })
 
+  it('discards a new PAL and tool if the key changes during setup', async () => {
+    await mutateSettings(s => { s.apiKeys = { tavusApiKey: 'first-account' } })
+    const attach = Promise.withResolvers<Response>()
+    const api = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ pal_id: 'p1' }))
+      .mockResolvedValueOnce(Response.json({ tool_id: 't1' }))
+      .mockReturnValueOnce(attach.promise)
+      .mockResolvedValue(new Response(null, { status: 204 }))
+    const saving = app.request('/api/settings/voice/tavus', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ faceId: 'r1' }),
+    })
+    await vi.waitFor(() => expect(api).toHaveBeenCalledTimes(3))
+    await mutateSettings(s => { s.apiKeys = { tavusApiKey: 'second-account' } })
+    attach.resolve(Response.json({}))
+    expect((await saving).status).toBe(409)
+    expect(api.mock.calls.slice(3)).toEqual(['pals/p1', 'tools/t1'].map(path => [
+      'https://tavusapi.com/v2/' + path,
+      expect.objectContaining({ method: 'DELETE', headers: expect.objectContaining({ 'x-api-key': 'first-account' }) }),
+    ]))
+  })
+
   it('keeps avatar changes local and updates the same Tavus voice in place', async () => {
     await mutateSettings(s => {
       s.apiKeys = { tavusApiKey: 'private-key' }

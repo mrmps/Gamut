@@ -331,7 +331,8 @@ test.describe('Settings persistence', () => {
     let catalogReads = 0
     await page.route(/\/api\/settings(\?.*)?$/, async route => {
       if (route.request().method() === 'PUT') {
-        expect(route.request().postDataJSON()).toMatchObject({ apiKeys: { tavusApiKey: 'test-key' } })
+        expect(route.request().postDataJSON()).toMatchObject({ apiKeys: { tavusApiKey: hasKey ? 'replacement-key' : 'test-key' } })
+        saved = undefined
         hasKey = true
       }
       const response = await page.request.get(route.request().url())
@@ -391,6 +392,12 @@ test.describe('Settings persistence', () => {
     await expect(page.locator('#tavus-avatar')).toHaveText('Mateo')
     await mode.click()
     await expect(tavus).toBeEnabled()
+    await page.keyboard.press('Escape')
+    await pickSelectOption(page, 'tavus-avatar', 'Ada')
+    await page.locator('#tavus-api-key').fill('replacement-key')
+    await page.getByRole('button', { name: 'Validate & save' }).click()
+    await expect(page.locator('#tavus-avatar')).toHaveText('Choose avatar')
+    await expect(save).toBeDisabled()
   })
 
   test('Voice tab: the three provider selections persist independently', async ({ page, request }) => {

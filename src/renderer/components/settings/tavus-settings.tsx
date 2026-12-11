@@ -10,8 +10,10 @@ const endpoint = '/api/settings/voice/tavus'
 
 export function TavusSettings({ connection }: { connection?: TavusConnection }) {
   const client = useQueryClient()
-  const [draft, setDraft] = useState<TavusSelection>()
-  const { faceId = '', voiceId } = draft ?? connection ?? {}
+  const [draft, setDraft] = useState<TavusSelection & { palId?: string }>()
+  // Replacing the API key clears the connection. Discard edits for its old PAL.
+  const palId = connection?.palId
+  const { faceId = '', voiceId } = (draft?.palId === palId ? draft : undefined) ?? connection ?? {}
   const catalog = useQuery({
     queryKey: ['settings', 'voice', 'tavus'],
     queryFn: async (): Promise<TavusCatalog> => {
@@ -53,19 +55,21 @@ export function TavusSettings({ connection }: { connection?: TavusConnection }) 
       <div className="grid grid-cols-2 gap-3">
         <div className="min-w-0 space-y-2">
           <Label htmlFor="tavus-avatar">Avatar</Label>
-          <Select value={faceId} onValueChange={faceId => setDraft({ faceId, voiceId })} disabled={save.isPending}>
+          <Select value={faceId} onValueChange={faceId => setDraft({ palId, faceId, voiceId })} disabled={save.isPending}>
             <SelectTrigger id="tavus-avatar" className="w-full"><SelectValue placeholder="Choose avatar" /></SelectTrigger>
             <SelectContent>
+              {faceId && !faces.some(face => face.id === faceId) && <SelectItem value={faceId} disabled>{faceId} (unavailable)</SelectItem>}
               {faces.map(face => <SelectItem key={face.id} value={face.id}>{face.name}</SelectItem>)}
             </SelectContent>
           </Select>
         </div>
         <div className="min-w-0 space-y-2">
           <Label htmlFor="tavus-voice">Voice</Label>
-          <Select value={voiceId || 'default'} onValueChange={id => setDraft({ faceId, voiceId: id === 'default' ? undefined : id })} disabled={save.isPending}>
+          <Select value={voiceId || 'default'} onValueChange={id => setDraft({ palId, faceId, voiceId: id === 'default' ? undefined : id })} disabled={save.isPending}>
             <SelectTrigger id="tavus-voice" className="w-full"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="default">Avatar default</SelectItem>
+              {voiceId && !voices.some(voice => voice.id === voiceId) && <SelectItem value={voiceId} disabled>{voiceId} (unavailable)</SelectItem>}
               {voices.map(voice => <SelectItem key={voice.id} value={voice.id}>{voice.name}</SelectItem>)}
             </SelectContent>
           </Select>

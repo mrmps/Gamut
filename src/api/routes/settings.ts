@@ -974,7 +974,11 @@ settings.post('/voice/tavus', async (c) => {
       // First setup makes up to three 15s requests, outside the retryable write.
       await holding.confirm({ minRemainingMs: 45_000 })
       const { connection, rollback } = await provider.prepareConnection(key, selection.data, previous)
-      await holding.confirm({ minRemainingMs: 5_000 })
+      await holding.confirm({ minRemainingMs: 5_000 }).catch(async error => {
+        // A new PAL is ours alone. A successor may already be editing an existing one.
+        if (!previous) await rollback?.()
+        throw error
+      })
       const result = await updateSettings(draft => {
         const saved = draft.voice?.connections?.tavus
         if (provider.effectiveApiKeyFrom(draft) !== key || saved?.palId !== previous?.palId

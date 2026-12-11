@@ -10,10 +10,11 @@ const roomSchema = z.object({
   conversation_url: z.url({ protocol: /^https$/, hostname: /^[a-z0-9-]+\.daily\.co$/ }),
   meeting_token: z.string().min(1),
 })
-const facesSchema = z.object({ data: z.array(z.object({
+const pageSchema = z.object({ total_count: z.number().int().nonnegative().optional() })
+const facesSchema = pageSchema.extend({ data: z.array(z.object({
   face_id: tavusId, face_name: z.string().nullish(), status: z.string(),
 })) })
-const voicesSchema = z.object({ data: z.array(z.object({
+const voicesSchema = pageSchema.extend({ data: z.array(z.object({
   voice_id: tavusId, voice_name: z.string().nullish(), status: z.string(),
 })) })
 
@@ -44,6 +45,16 @@ async function request(key: string, path: string, method = 'GET', body?: unknown
   return response.json().catch(() => undefined)
 }
 
+// Both catalogs are paginated. Count all rows, including models still training.
+async function catalogItems<T>(key: string, path: string, schema: z.ZodType<{ data: T[]; total_count?: number }>) {
+  const items: T[] = []
+  for (let page = 1; ; page++) {
+    const { data, total_count } = schema.parse(await request(key, path + '&page=' + page))
+    items.push(...data)
+    if (!data.length || !total_count || items.length >= total_count) return items
+  }
+}
+
 export class TavusVoiceProvider extends BaseVoiceProvider implements LiveConversationProvider {
   readonly id = 'tavus'
   readonly name = 'Tavus'
@@ -64,13 +75,13 @@ export class TavusVoiceProvider extends BaseVoiceProvider implements LiveConvers
 
   async catalog(key: string): Promise<TavusCatalog> {
     const [faces, voices] = await Promise.all([
-      request(key, '/faces?limit=100').then(data => facesSchema.parse(data)),
+      catalogItems(key, '/faces?limit=100', facesSchema),
       // A face can use its own voice even on accounts without the voices API.
-      request(key, '/voices?source=all&limit=100').then(data => voicesSchema.parse(data)).catch(() => ({ data: [] })),
+      catalogItems(key, '/voices?source=all&limit=100', voicesSchema).catch(() => []),
     ])
     return {
-      faces: faces.data.filter(f => f.status === 'completed').map(f => ({ id: f.face_id, name: f.face_name || f.face_id })),
-      voices: voices.data.filter(v => v.status === 'completed').map(v => ({ id: v.voice_id, name: v.voice_name || v.voice_id })),
+      faces: faces.filter(f => f.status === 'completed').map(f => ({ id: f.face_id, name: f.face_name || f.face_id })),
+      voices: voices.filter(v => v.status === 'completed').map(v => ({ id: v.voice_id, name: v.voice_name || v.voice_id })),
     }
   }
 

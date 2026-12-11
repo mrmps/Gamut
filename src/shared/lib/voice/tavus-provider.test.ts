@@ -28,6 +28,15 @@ describe('Tavus', () => {
     expect(api.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
   })
 
+  it('includes later catalog pages and still offers avatar voices without the voices API', async () => {
+    const api = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ total_count: 2, data: [{ face_id: 'r1', status: 'started' }] }))
+      .mockResolvedValueOnce(new Response(null, { status: 403 }))
+      .mockResolvedValueOnce(Response.json({ total_count: 2, data: [{ face_id: 'r2', status: 'completed' }] }))
+    expect(await provider.catalog('key')).toEqual({ faces: [{ id: 'r2', name: 'r2' }], voices: [] })
+    expect(api.mock.calls[2][0]).toBe('https://tavusapi.com/v2/faces?limit=100&page=2')
+  })
+
   it('cleans up a failed attachment without disclosing the upstream error', async () => {
     const api = vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(Response.json({ pal_id: 'p2' }))
