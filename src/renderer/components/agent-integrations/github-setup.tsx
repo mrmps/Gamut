@@ -86,7 +86,7 @@ export function GitHubSetupForm({ agentSlug, onClose, initial }: IntegrationSetu
         label: 'Create the app',
         subtitle: <><strong>Connect GitHub</strong> opens GitHub with the app’s settings filled in. Create it, install it and choose the repositories it can access.</>,
         content: <IntegrationSetupField id="github-app-name" label="App name" {...name.input} disabled={busy || !!id} />,
-        action: connected ? undefined : { label: requested ? 'Check again' : id ? 'Finish setup' : 'Connect GitHub', busy, disabled: !displayName || !setup.data, onClick: () => void connect(), external: true },
+        action: connected ? undefined : { label: id ? 'Finish setup' : 'Connect GitHub', busy, disabled: !displayName || !setup.data, onClick: () => void connect(), external: true },
       },
       {
         label: 'Using GitHub',
@@ -127,7 +127,7 @@ export function GitHubConnectionSettings({ integration }: { integration: PublicA
       {integration.settings.botLogin && <p>{integration.settings.botLogin}{integration.settings.account ? ` · ${integration.settings.account}` : ''}</p>}
       {integration.settings.appUrl && <a className="text-primary underline" href={integration.settings.appUrl} target="_blank" rel="noreferrer">View GitHub App</a>}
       <p className="text-xs text-muted-foreground">The app receives issue and pull request events through webhooks. Manage its repository access in GitHub.</p>
-      <Button size="sm" variant="outline" disabled={authorize.isPending} onClick={() => void connect()}>{integration.settings.installRequested ? 'Check again' : integration.hasCredentials || integration.reconnectRequired ? 'Reconnect GitHub' : 'Finish setup'}</Button>
+      <Button size="sm" variant="outline" disabled={authorize.isPending} onClick={() => void connect()}>{integration.hasCredentials || integration.reconnectRequired ? 'Reconnect GitHub' : 'Finish setup'}</Button>
       {pending && <IntegrationSetupFeedback state="pending">Finish installation in GitHub.</IntegrationSetupFeedback>}
       {!pending && integration.settings.installRequested && <IntegrationSetupFeedback state="pending">Waiting for an owner to approve the install on GitHub.</IntegrationSetupFeedback>}
       {(error || integration.healthMessage) && <IntegrationSetupFeedback state="error">{error ?? integration.healthMessage}</IntegrationSetupFeedback>}
