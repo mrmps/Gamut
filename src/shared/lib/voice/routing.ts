@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import { LEGACY_VOICE_PROVIDERS, STT_PROVIDERS, TTS_PROVIDERS, LIVE_PROVIDERS, VOICE_PROVIDERS } from './provider-types'
+import { LEGACY_VOICE_PROVIDERS, STT_PROVIDERS, TTS_PROVIDERS, LIVE_PROVIDERS } from './provider-types'
+import { tavusConnectionSchema } from './tavus-types'
 
 // Connection ids are the existing provider ids. Each has one credential source.
 // Chained is an engine in the app, composing the two selected speech services.
@@ -18,9 +19,10 @@ export const voiceSettingsPatchSchema = z.object({
   ttsVoice: z.string().min(1),
 }).partial().strict()
 
+const speechConnection = z.object({ ttsVoice: z.string().optional() })
 export const voiceSettingsSchema = z.object({
   routing: voiceRoutingSchema,
-  connections: z.partialRecord(z.enum(VOICE_PROVIDERS), z.object({ ttsVoice: z.string().optional() })),
+  connections: z.object({ deepgram: speechConnection, platform: speechConnection, openai: speechConnection, tavus: tavusConnectionSchema }).partial(),
   // Original owner of personal picks stored before connection-specific voices.
   legacyTtsProvider: z.enum(TTS_PROVIDERS),
   // Pre-routing settings, also projected for clients that only know these fields.
@@ -63,7 +65,10 @@ export function patchVoiceSettings(current: VoiceSettings = {}, patch: z.infer<t
 /** Keep the wire projection flat for existing admin clients. */
 export function publicVoiceSettings(voice?: VoiceSettings) {
   const routing = voiceRouting(voice)
-  return { routing, sttProvider: routing.stt ?? undefined, ttsVoice: defaultTtsVoice(voice) }
+  return {
+    routing, sttProvider: routing.stt ?? undefined, ttsVoice: defaultTtsVoice(voice),
+    ...(voice?.connections?.tavus && { connections: { tavus: voice.connections.tavus } }),
+  }
 }
 
 export const personalVoicesSchema = z.partialRecord(z.enum(TTS_PROVIDERS), z.string().min(1))

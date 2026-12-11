@@ -28,6 +28,7 @@ import { STT_PROVIDERS, TTS_PROVIDERS, LIVE_PROVIDERS } from '@shared/lib/voice/
 import { supportsLegacyChainedCall, voiceRouting, type VoiceRouting } from '@shared/lib/voice/routing'
 import { TTS_SPEEDS, resolveHoldSound, resolveTtsSpeed, resolveUserMusic, type TtsVoiceInfo } from '@shared/lib/voice/tts-preferences'
 import { userMusicSupported } from '@renderer/hooks/use-user-music'
+import { TavusSettings } from './tavus-settings'
 import { MicrophoneSettings } from './microphone-settings'
 import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
 
@@ -460,20 +461,21 @@ const routes = {
   conversation: { label: 'Voice mode', providers: LIVE_PROVIDERS, help: 'Talk in real time, or use the speech-to-text and text-to-speech providers selected above.' },
 } satisfies Record<keyof VoiceRouting, { label: string; providers: readonly VoiceProvider[]; help: string }>
 
-const apiKeyProviders = VOICE_PROVIDER_OPTIONS.map(p => p.value).filter(isApiKeyProvider)
+const keyProviders = VOICE_PROVIDER_OPTIONS.map(p => p.value).filter(isApiKeyProvider)
 type UnavailableReasons = Partial<Record<VoiceProvider | 'chained', string>>
 
-function ProviderRow({ role, routing, unavailable, disabled, legacy }: {
+function ProviderRow({ role, routing, unavailable, disabled, legacy, supportsTavus }: {
   role: keyof VoiceRouting
   routing: VoiceRouting
   unavailable: UnavailableReasons
   disabled: boolean
+  supportsTavus: boolean
   legacy: boolean
 }) {
   const update = useUpdateSettings()
   const { label, providers, help } = routes[role]
   const value = routing[role]
-  const options = VOICE_PROVIDER_OPTIONS.filter(p => providers.some(id => id === p.value))
+  const options = VOICE_PROVIDER_OPTIONS.filter(p => (supportsTavus || p.value !== 'tavus') && providers.some(id => id === p.value))
   const selected = options.find(p => p.value === value)
   const id = `${role}-provider`
   const chained = value === 'chained'
@@ -506,7 +508,7 @@ function ProviderRow({ role, routing, unavailable, disabled, legacy }: {
             const next = role === 'conversation' && choice === 'chained' ? 'chained' : provider
             if (choice !== 'off' && (!next || unavailable[next])) return
             if (legacy) {
-              if (provider) update.mutate({ voice: { sttProvider: provider } }, { onSuccess: () => readAloud.resetConnection() })
+              if (provider && provider !== 'tavus') update.mutate({ voice: { sttProvider: provider } }, { onSuccess: () => readAloud.resetConnection() })
               return
             }
             const voice = { routing: { [role]: next ?? null } }
@@ -554,6 +556,9 @@ export function VoiceTab() {
   const isPlatformConnected = platformAuth?.connected ?? false
   const routing = voiceRouting(settings?.voice)
   const legacy = !settings?.voice?.routing
+  const supportsTavus = !!settings?.apiKeyStatus?.tavus
+  const apiKeyProviders = keyProviders.filter(id => id !== 'tavus' || supportsTavus)
+  const tavus = settings?.voice?.connections?.tavus
   const unavailable: UnavailableReasons = {}
   if (!isPlatformConnected) unavailable.platform = 'Sign in required'
   for (const provider of apiKeyProviders) {
@@ -561,6 +566,7 @@ export function VoiceTab() {
       unavailable[provider] = 'Requires API key'
     }
   }
+  if (!tavus) unavailable.tavus ??= 'Set up an avatar'
   if (!routing.stt || !routing.tts) unavailable.chained = 'Choose both speech providers to use this mode.'
   else if (unavailable[routing.stt] || unavailable[routing.tts]) unavailable.chained = 'Connect both speech providers to use this mode.'
 
@@ -572,7 +578,7 @@ export function VoiceTab() {
         <SettingsSection title={legacy ? 'Voice provider' : 'Providers'}>
           <SettingsCard>
             {(['stt', 'tts', 'conversation'] as const).map(role => (!legacy || role === 'stt') && (
-              <ProviderRow key={role} role={role} routing={routing} unavailable={unavailable} disabled={isLoading} legacy={legacy} />
+              <ProviderRow key={role} role={role} routing={routing} unavailable={unavailable} disabled={isLoading} legacy={legacy} supportsTavus={supportsTavus} />
             ))}
           </SettingsCard>
         </SettingsSection>
@@ -605,6 +611,9 @@ export function VoiceTab() {
               {apiKeyProviders.map(provider => (
                 <div className="py-3 px-4" key={provider}>
                   <VoiceApiKeyInput provider={provider} disabled={isLoading} />
+                  {provider === 'tavus' && settings?.apiKeyStatus?.tavus?.isConfigured && (
+                    <TavusSettings key={tavus?.palId} connection={tavus} />
+                  )}
                 </div>
               ))}
             </SettingsCard>

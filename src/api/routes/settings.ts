@@ -53,6 +53,8 @@ import { getTenantId } from '@shared/lib/analytics/tenant-id'
 import { deleteRecord } from '@shared/lib/app-records/records'
 import { PLATFORM_CLIENT_INSTANCE_ID_RECORD_KEY, SETTINGS_RECORD_KEY } from '@shared/lib/app-records/record-schemas'
 import { getVoiceProvider } from '@shared/lib/voice'
+import { tavusSelectionSchema } from '@shared/lib/voice/tavus-types'
+import { VoiceProviderError } from '@shared/lib/voice/provider-error'
 import { publicVoiceSettings, voiceRouting } from '@shared/lib/voice/routing'
 import { DECISION_PROVIDER_IDS, configuredDecisionProviderFrom, getDecisionProvider } from '@shared/lib/decision'
 import { cloudflareAccountIdFrom } from '@shared/lib/decision/cloudflare-provider'
@@ -369,6 +371,7 @@ async function buildSettingsResponse(
       tabtender: tabtenderApiKeyStatusFrom(appSettings),
       composio: composioApiKeyStatusFrom(appSettings),
       nango: nangoApiKeyStatusFrom(appSettings),
+      tavus: getVoiceProvider('tavus').apiKeyStatusFrom(appSettings),
       deepgram: getVoiceProvider('deepgram').apiKeyStatusFrom(appSettings),
       openai: getVoiceProvider('openai').apiKeyStatusFrom(appSettings),
       exa: getWebProvider('exa').apiKeyStatusFrom(appSettings),
@@ -938,14 +941,57 @@ settings.post('/validate-nango-key', async (c) => {
   }
 })
 
-// POST /api/settings/validate-stt-key - Validate an STT provider API key
+settings.get('/voice/tavus', async (c) => {
+  const provider = getVoiceProvider('tavus')
+  const key = await provider.getEffectiveApiKey()
+  if (!key) return c.json({ error: 'Add a Tavus API key first.' }, 400)
+  try {
+    return c.json(await provider.catalog(key))
+  } catch (error) {
+    return c.json({ error: error instanceof VoiceProviderError ? error.message : 'Failed to load Tavus avatars.' }, 502)
+  }
+})
+
+settings.post('/voice/tavus', async (c) => {
+  const selection = tavusSelectionSchema.safeParse(await c.req.json().catch(() => null))
+  if (!selection.success) return c.json({ error: 'Choose a Tavus avatar and voice.' }, 400)
+  const provider = getVoiceProvider('tavus')
+  const current = await getSettings()
+  const key = provider.effectiveApiKeyFrom(current)
+  if (!key) return c.json({ error: 'Add a Tavus API key first.' }, 400)
+  const previous = current.voice?.connections?.tavus
+  if (previous?.faceId === selection.data.faceId && previous.voiceId === selection.data.voiceId) return c.json(previous)
+  try {
+    const { connection, discard } = await provider.provision(key, selection.data)
+    // Provision once, outside the retryable settings write. A concurrent change wins.
+    const result = await updateSettings(draft => {
+      if (provider.effectiveApiKeyFrom(draft) !== key || draft.voice?.connections?.tavus?.palId !== previous?.palId) return false
+      draft.voice ??= {}
+      draft.voice.connections ??= {}
+      draft.voice.connections.tavus = connection
+    }).catch(async error => { await discard(); throw error })
+    if (!result.written) {
+      await discard()
+      return c.json({ error: 'The Tavus connection changed. Reload settings and try again.' }, 409)
+    }
+    await logAuditEvent({
+      userId: getCurrentUserId(c), object: 'settings', objectId: 'global', action: 'updated',
+      details: buildSettingsAuditDetails(result.before, result.after),
+    })
+    return c.json(connection)
+  } catch (error) {
+    return c.json({ error: error instanceof VoiceProviderError ? error.message : 'Failed to connect the Tavus PAL.' }, 502)
+  }
+})
+
+// Keep the existing key validation route for all voice providers.
 settings.post('/validate-stt-key', async (c) => {
   try {
     const { provider, apiKey } = await c.req.json()
     if (!apiKey || typeof apiKey !== 'string') {
       return c.json({ valid: false, error: 'API key is required' }, 400)
     }
-    if (!provider || (provider !== 'deepgram' && provider !== 'openai')) {
+    if (!provider || (provider !== 'deepgram' && provider !== 'openai' && provider !== 'tavus')) {
       return c.json({ valid: false, error: 'Invalid provider' }, 400)
     }
 

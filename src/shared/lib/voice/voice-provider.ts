@@ -27,7 +27,8 @@ export interface TtsProvider {
 }
 
 export interface RealtimeProvider {
-  getConversationEngine(): Exclude<VoiceConversationEngine, 'chained'>
+  /** A credential can be present while provider-specific setup is incomplete. */
+  getConversationEngine(settings: AppSettings): Exclude<VoiceConversationEngine, 'chained'> | null
   getLiveConversation(): LiveConversationProvider
 }
 

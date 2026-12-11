@@ -161,7 +161,7 @@ type SttCredentials = VoiceTokenResponse
 
 interface VoiceConfiguredStatus {
   /** New hosts report each capability independently. The flat fields serve older clients. */
-  capabilities?: { stt: boolean; tts: boolean; conversation: VoiceConversationEngine | null }
+  capabilities?: { stt: boolean; tts: boolean; conversation: VoiceConversationEngine | null; videoConversation?: VoiceConversationEngine }
   /** The dictation provider and its wire protocol. Absent on an older host. */
   sttProvider?: VoiceProvider
   sttProtocol?: SttProtocol
@@ -198,7 +198,7 @@ function useVoiceConfiguredStatus(): VoiceConfiguredStatus {
 }
 
 function conversationEngineOf(status: VoiceConfiguredStatus): VoiceConversationEngine | null {
-  if (status.capabilities) return status.capabilities.conversation
+  if (status.capabilities) return status.capabilities.videoConversation ?? status.capabilities.conversation
   return status.conversationEngine ?? (status.configured && status.supportsTts ? 'chained' : null)
 }
 

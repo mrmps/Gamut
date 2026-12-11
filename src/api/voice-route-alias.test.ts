@@ -91,6 +91,44 @@ describe('voice routes answer under both prefixes', () => {
     expect((await (await app.request('/api/user-settings')).json()).voice).toEqual({ ttsVoice: 'aura-2-thalia-en' })
   })
 
+  it('provisions Tavus once on explicit setup and only offers it to video clients', async () => {
+    await mutateSettings(s => {
+      s.apiKeys = { tavusApiKey: 'private-key', deepgramApiKey: 'dg' }
+      s.voice = { routing: { stt: 'deepgram', tts: 'deepgram', conversation: 'tavus' } }
+    })
+    const status = async () => (await app.request('/api/voice/configured')).json()
+    const request = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ pal_id: 'p1' }))
+      .mockResolvedValueOnce(Response.json({ tool_id: 't1' }))
+      .mockResolvedValueOnce(Response.json({}))
+    const setup = () => app.request('/api/settings/voice/tavus', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ faceId: 'r1', voiceId: 'v1' }),
+    })
+    expect((await status()).capabilities.videoConversation).toBeUndefined()
+    expect(request).not.toHaveBeenCalled()
+    expect(await (await setup()).json()).toEqual({ faceId: 'r1', voiceId: 'v1', palId: 'p1' })
+    expect((await setup()).status).toBe(200)
+    expect(request.mock.calls.map(([url]) => url)).toEqual([
+      'https://tavusapi.com/v2/pals', 'https://tavusapi.com/v2/tools', 'https://tavusapi.com/v2/pals/p1/tools',
+    ])
+    const bodies = request.mock.calls.map(([, options]) => JSON.parse(String(options?.body)))
+    expect(bodies[0]).toMatchObject({ default_face_id: 'r1', layers: { tts: { voice_id: 'v1' } } })
+    expect(bodies[1]).toMatchObject({ name: 'gamut_agent_p1', delivery: { app_message: true }, on_resolve: 'generate_response' })
+    expect(bodies[2]).toEqual({ tool_ids: ['t1'] })
+    const configured = await status()
+    expect(configured).toMatchObject({
+      configured: true, supportsTts: false, sttProtocol: 'deepgram', conversationEngine: null,
+      capabilities: { stt: true, tts: true, conversation: null, videoConversation: 'tavus' },
+    })
+    expect(JSON.stringify(configured)).not.toMatch(/private-key|palId|faceId|voiceId/)
+    expect((await app.request('/api/voice/token?provider=tavus')).status).toBe(400)
+    const change = await app.request('/api/settings', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ apiKeys: { tavusApiKey: 'other-account' } }),
+    })
+    expect(change.status).toBe(200)
+    expect((await status()).capabilities.videoConversation).toBeUndefined()
+  })
+
   it('allows a Live-only call without advertising dictation to the watch', async () => {
     await mutateSettings(s => {
       s.apiKeys = { openaiApiKey: 'oa' }

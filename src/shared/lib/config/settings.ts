@@ -89,6 +89,7 @@ export interface ApiKeySettings {
   tabtenderUrl?: string
   tabtenderApiKey?: string
   deepgramApiKey?: string
+  tavusApiKey?: string
   openaiApiKey?: string
   nangoSecretKey?: string
   accountProviderUserId?: string
@@ -471,6 +472,7 @@ export interface GlobalSettingsResponse {
     steel: ApiKeyStatus
     /** Configured only with both a server URL and a key. */
     tabtender: ApiKeyStatus
+    tavus?: ApiKeyStatus
     deepgram: ApiKeyStatus
     openai: ApiKeyStatus
     exa: ApiKeyStatus

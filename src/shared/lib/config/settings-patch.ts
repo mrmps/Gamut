@@ -144,6 +144,7 @@ export const apiKeySettingsPatchSchema = z.object({
   tabtenderApiKey: z.string(),
   deepgramApiKey: z.string(),
   openaiApiKey: z.string(),
+  tavusApiKey: z.string(),
   nangoSecretKey: z.string(),
   accountProviderUserId: z.string(),
   exaApiKey: z.string(),
@@ -433,8 +434,14 @@ export const apiKeySettingsComponent = {
       else apiKeys[field] = value
     }
 
+    // A PAL and its tool belong to the account that created them.
+    let voice = before.voice
+    if (apiKeys?.tavusApiKey !== before.apiKeys?.tavusApiKey && voice?.connections?.tavus) {
+      voice = { ...voice, connections: { ...voice.connections, tavus: undefined } }
+    }
     return {
       ...before,
+      voice,
       apiKeys: apiKeys && Object.keys(apiKeys).length > 0 ? apiKeys : undefined,
     }
   },

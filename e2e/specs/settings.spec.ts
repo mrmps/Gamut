@@ -325,6 +325,57 @@ test.describe('Settings persistence', () => {
     }
   })
 
+  test('Voice tab: Tavus requires a key and an avatar, and only appears for voice mode', async ({ page }) => {
+    let hasKey = false
+    let connected = false
+    await page.route(/\/api\/settings(\?.*)?$/, async route => {
+      if (route.request().method() === 'PUT') {
+        expect(route.request().postDataJSON()).toMatchObject({ apiKeys: { tavusApiKey: 'test-key' } })
+        hasKey = true
+      }
+      const response = await page.request.get(route.request().url())
+      const data = await response.json()
+      data.apiKeyStatus.tavus = { isConfigured: hasKey, source: hasKey ? 'settings' : 'none' }
+      if (connected) data.voice.connections = { tavus: { palId: 'p1', faceId: 'r1', voiceId: 'v1' } }
+      await route.fulfill({ json: data })
+    })
+    await page.route('**/api/settings/validate-stt-key', route => route.fulfill({ json: { valid: true } }))
+    await page.route('**/api/settings/voice/tavus', route => {
+      if (route.request().method() === 'POST') {
+        expect(route.request().postDataJSON()).toEqual({ faceId: 'r1', voiceId: 'v1' })
+        connected = true
+      }
+      return route.fulfill({ json: { faces: [{ id: 'r1', name: 'Ada' }], voices: [{ id: 'v1', name: 'Ivy' }] } })
+    })
+    await appPage.reload()
+    await openSettings(page)
+    await goToTab(page, 'voice')
+    for (const role of ['stt', 'tts']) {
+      await page.locator('#' + role + '-provider').click()
+      await expect(page.getByRole('option', { name: /Tavus/ })).toHaveCount(0)
+      await page.keyboard.press('Escape')
+    }
+    const mode = page.locator('#conversation-provider')
+    const tavus = page.getByRole('option', { name: /Tavus/ })
+    await mode.click()
+    await expect(tavus).toBeDisabled()
+    await expect(tavus).toContainText('Requires API key')
+    await page.keyboard.press('Escape')
+    await page.locator('#tavus-api-key').fill('test-key')
+    await page.getByRole('button', { name: 'Validate & save' }).click()
+    await expect(page.locator('#tavus-avatar')).toBeVisible()
+    await mode.click()
+    await expect(tavus).toBeDisabled()
+    await expect(tavus).toContainText('Set up an avatar')
+    await page.keyboard.press('Escape')
+    await pickSelectOption(page, 'tavus-avatar', 'Ada')
+    await pickSelectOption(page, 'tavus-voice', 'Ivy')
+    await page.getByRole('button', { name: 'Create PAL & connect' }).click()
+    await expect(page.getByText('Connected. Select Tavus', { exact: false })).toBeVisible()
+    await mode.click()
+    await expect(tavus).toBeEnabled()
+  })
+
   test('Voice tab: the three provider selections persist independently', async ({ page, request }) => {
     await saveSettings(request, { voice: { sttProvider: 'openai' }, apiKeys: { openaiApiKey: 'sk-e2e-voice' } })
     await page.route('**/api/settings/validate-stt-key', route => route.fulfill({ json: { valid: true } }))

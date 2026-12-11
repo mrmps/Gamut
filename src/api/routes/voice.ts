@@ -38,15 +38,21 @@ voice.get('/configured', async (c) => {
   const realtime = routing.conversation && routing.conversation !== 'chained'
     ? configuredProvider(routing.conversation, settings) : null
   const live = realtime?.getLiveConversation()
-  const engine = chained && stt && tts ? 'chained' : realtime?.getConversationEngine() ?? null
+  const realtimeEngine = realtime?.getConversationEngine(settings) ?? null
+  const video = live?.transport === 'daily' ? realtimeEngine : null
+  const engine = chained && stt && tts ? 'chained' : video ? null : realtimeEngine
 
   // Older iOS builds infer a chained call from configured + supportsTts even
   // with a null engine. They can only chain Deepgram's two sockets. Keep
   // dictation available, but never invite them to dial an incompatible call.
   const legacyEngine = engine === 'chained' && !supportsLegacyChainedCall(routing) ? null : engine
-  const configured = !!stt || (!!live && !c.req.path.endsWith('/stt/configured'))
+  const configured = !!stt || (!!realtimeEngine && !video && !c.req.path.endsWith('/stt/configured'))
   return c.json({
-    capabilities: { stt: !!stt, tts: !!tts, conversation: engine },
+    // Clients predating video only recognize the two audio engines.
+    capabilities: {
+      stt: !!stt, tts: !!tts, conversation: engine,
+      ...(video && { videoConversation: video }),
+    },
     configured,
     sttProvider: stt?.id,
     sttProtocol: stt?.getSttProtocol(),
@@ -54,8 +60,8 @@ voice.get('/configured', async (c) => {
     supportsTts: !!tts && (!configured || !!legacyEngine),
     voices: tts?.getTtsVoices() ?? [],
     defaultVoice: tts?.resolveTtsVoice(defaultTtsVoice(settings.voice)),
-    liveVoices: live?.getLiveVoices() ?? [],
-    liveDefaultVoice: live?.resolveLiveVoice(),
+    liveVoices: live?.getLiveVoices?.() ?? [],
+    liveDefaultVoice: live?.resolveLiveVoice?.(),
   })
 })
 
@@ -79,14 +85,20 @@ function ttsError(c: Context<LimitedJsonBodyEnv>, error: unknown, fallback: stri
 }
 // `sessionId` lets the host look up where the conversation is taking place (a
 // meeting); it never carries instructions of its own.
-const liveSessionSchema = z.object({ sdp: z.string().min(1).max(64000), history: voiceHistorySchema, sessionId: z.string().min(1).max(200).optional() })
+const liveSessionSchema = z.object({
+  history: voiceHistorySchema, sessionId: z.string().min(1).max(200).optional(),
+  transport: z.enum(['webrtc', 'daily']).default('webrtc'), sdp: z.string().min(1).max(64000).optional(),
+})
 async function createLiveSession(c: Context<LimitedJsonBodyEnv>) {
   const settings = await getSettings()
   const ready = requireLiveConversation(c, settings, 'Live session creation')
   if (ready instanceof Response) return ready
   const { provider, conversation } = ready
   const parsed = liveSessionSchema.safeParse(c.get('limitedJsonBody'))
-  if (!parsed.success) return c.json({ error: 'Invalid Live session request.' }, 400)
+  if (!parsed.success || parsed.data.transport !== (conversation.transport ?? 'webrtc')
+    || (parsed.data.transport === 'daily' ? !c.req.param('id') : !parsed.data.sdp)) {
+    return c.json({ error: 'Invalid Live session request.' }, 400)
+  }
   const owner = getCurrentUserId(c)
   // Pending and active sessions count together, in every process.
   const reservation = await liveSessions.reserve(owner, provider.id)
@@ -148,6 +160,7 @@ voice.post('/live/map', async (c) => {
   const settings = await getSettings()
   const ready = requireLiveConversation(c, settings, 'Live conversation mapping')
   if (ready instanceof Response) return ready
+  if (!ready.conversation.mapLiveConversation) return c.json({ error: 'This provider handles mapping directly.' }, 400)
   const parsed = liveMappingSchema.safeParse(c.get('limitedJsonBody'))
   if (!parsed.success) return c.json({ error: 'Invalid Live mapping request.' }, 400)
   try {
