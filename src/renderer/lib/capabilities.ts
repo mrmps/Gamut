@@ -114,6 +114,14 @@ export function offersPrivateSkillsets(): boolean {
   return serverCapabilities()?.canRunHostGit ?? true
 }
 
+/**
+ * The Local voice provider: open speech models run by a worker process on the
+ * machine running the API. A server too old to say has no such provider.
+ */
+export function offersLocalVoiceModels(): boolean {
+  return serverCapabilities()?.canRunVoiceModels === true
+}
+
 /*
  * The desktop app's own Mac integrations. Each acts on the computer the window
  * runs on, whichever Superagent it drives, so each asks the client half, and

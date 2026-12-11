@@ -50,6 +50,7 @@ import runtimeStatusRouter from './routes/runtime-status'
 import webhookRelayRouter from './routes/webhook-relay'
 import firewallRouter from './routes/firewall'
 import voiceRouter from './routes/voice'
+import voiceLocalRouter from './routes/voice-local'
 import llmRouter from './routes/llm'
 import llmRuntimeRouter from './routes/llm-runtime'
 import llmConnectionsRouter from './routes/llm-connections'
@@ -314,6 +315,7 @@ if (isAuthMode()) {
   app.route('/auth', platformSsoStart)
 }
 app.route('/api/voice/agents/:id/sessions/:sessionId/transcripts', voiceTranscripts)
+app.route('/api/voice/local', voiceLocalRouter)
 app.route('/api/voice', voiceRouter)
 // Legacy prefix: the polyfill is cached for an hour in browsers and fetches
 // its token from the prefix it was built with, and third-party dashboards

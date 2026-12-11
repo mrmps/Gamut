@@ -20,7 +20,11 @@ export const voiceSettingsPatchSchema = z.object({
 
 export const voiceSettingsSchema = z.object({
   routing: voiceRoutingSchema,
-  connections: z.partialRecord(z.enum(VOICE_PROVIDERS), z.object({ ttsVoice: z.string().optional() })),
+  connections: z.partialRecord(z.enum(VOICE_PROVIDERS), z.object({
+    ttsVoice: z.string().optional(),
+    // A connection with models of its own (Local): the one dictation uses. Its routes check the id.
+    sttModel: z.string().optional(),
+  })),
   // Original owner of personal picks stored before connection-specific voices.
   legacyTtsProvider: z.enum(TTS_PROVIDERS),
   // Pre-routing settings, also projected for clients that only know these fields.
@@ -60,10 +64,10 @@ export function patchVoiceSettings(current: VoiceSettings = {}, patch: z.infer<t
   }
 }
 
-/** Keep the wire projection flat for existing admin clients. */
+/** Keep the wire projection flat for existing admin clients, which know only the legacy providers. */
 export function publicVoiceSettings(voice?: VoiceSettings) {
   const routing = voiceRouting(voice)
-  return { routing, sttProvider: routing.stt ?? undefined, ttsVoice: defaultTtsVoice(voice) }
+  return { routing, sttProvider: LEGACY_VOICE_PROVIDERS.find((id) => id === routing.stt), ttsVoice: defaultTtsVoice(voice) }
 }
 
 export const personalVoicesSchema = z.partialRecord(z.enum(TTS_PROVIDERS), z.string().min(1))

@@ -9,7 +9,7 @@ import { getSettings, type AppSettings, type VoiceProvider } from '@shared/lib/c
 import { resolveAgentCapabilities } from '@shared/lib/config/capability-policy-schema'
 import { getVoiceProvider } from '@shared/lib/voice'
 import { STT_PROVIDERS } from '@shared/lib/voice/provider-types'
-import { defaultTtsVoice, personalTtsVoice, supportsLegacyChainedCall, voiceRouting } from '@shared/lib/voice/routing'
+import { defaultTtsVoice, personalTtsVoice, supportsLegacyChainedCall, voiceRouting, type VoiceRouting } from '@shared/lib/voice/routing'
 import { liveMappingSchema, voiceHistorySchema, type LiveAgentContext } from '@shared/lib/voice/live-types'
 import { resolveLiveConversationSetting } from '@shared/lib/agent-integrations/live-setting'
 import { VOICE_LIVE_BODY_MAX_BYTES } from '@shared/lib/voice/conversation-types'
@@ -23,20 +23,20 @@ const voice = new Hono<LimitedJsonBodyEnv>()
 
 voice.use('*', Authenticated())
 
-function configuredProvider<T extends VoiceProvider>(id: T | null, settings: AppSettings) {
+function configuredProvider<T extends VoiceProvider>(id: T | null, role: keyof VoiceRouting, settings: AppSettings) {
   const provider = id && getVoiceProvider(id)
-  return provider?.apiKeyStatusFrom(settings).isConfigured ? provider : null
+  return provider?.isReadyFor(role, settings) ? provider : null
 }
 
 // Readable by all members. Never include credentials or admin-only settings.
 voice.get('/configured', async (c) => {
   const settings = await getSettings()
   const routing = voiceRouting(settings.voice)
-  const stt = configuredProvider(routing.stt, settings)
-  const tts = configuredProvider(routing.tts, settings)
+  const stt = configuredProvider(routing.stt, 'stt', settings)
+  const tts = configuredProvider(routing.tts, 'tts', settings)
   const chained = routing.conversation === 'chained'
   const realtime = routing.conversation && routing.conversation !== 'chained'
-    ? configuredProvider(routing.conversation, settings) : null
+    ? configuredProvider(routing.conversation, 'conversation', settings) : null
   const live = realtime?.getLiveConversation()
   const engine = chained && stt && tts ? 'chained' : realtime?.getConversationEngine() ?? null
 
@@ -44,7 +44,11 @@ voice.get('/configured', async (c) => {
   // with a null engine. They can only chain Deepgram's two sockets. Keep
   // dictation available, but never invite them to dial an incompatible call.
   const legacyEngine = engine === 'chained' && !supportsLegacyChainedCall(routing) ? null : engine
-  const configured = !!stt || (!!live && !c.req.path.endsWith('/stt/configured'))
+  // Clients older than `capabilities` (shipped iOS and watch builds) decide
+  // dictation from `configured` and know only the vendors' protocols: never
+  // offer them the app's own Local socket, which they cannot open.
+  const legacyStt = !!stt && stt.getSttProtocol() !== 'local'
+  const configured = legacyStt || (!!live && !c.req.path.endsWith('/stt/configured'))
   return c.json({
     capabilities: { stt: !!stt, tts: !!tts, conversation: engine },
     configured,

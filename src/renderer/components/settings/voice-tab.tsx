@@ -24,11 +24,13 @@ import { useReadAloud } from '@renderer/hooks/use-read-aloud'
 import { VoiceInputButton, VoiceInputError } from '@renderer/components/ui/voice-input-button'
 import { usePlatformAuthStatus } from '@renderer/hooks/use-platform-auth'
 import type { ApiKeyStatus, VoiceProvider } from '@shared/lib/config/settings'
-import { STT_PROVIDERS, TTS_PROVIDERS, LIVE_PROVIDERS } from '@shared/lib/voice/provider-types'
+import { LEGACY_VOICE_PROVIDERS, STT_PROVIDERS, TTS_PROVIDERS, LIVE_PROVIDERS } from '@shared/lib/voice/provider-types'
 import { supportsLegacyChainedCall, voiceRouting, type VoiceRouting } from '@shared/lib/voice/routing'
 import { TTS_SPEEDS, resolveHoldSound, resolveTtsSpeed, resolveUserMusic, type TtsVoiceInfo } from '@shared/lib/voice/tts-preferences'
 import { userMusicSupported } from '@renderer/hooks/use-user-music'
+import { offersLocalVoiceModels } from '@renderer/lib/capabilities'
 import { MicrophoneSettings } from './microphone-settings'
+import { LocalVoiceModels, useLocalModels, type LocalModelsStatus } from './local-voice-models'
 import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
 
 function VoiceApiKeyInput({ provider, disabled }: { provider: ApiKeyProvider; disabled: boolean }) {
@@ -463,6 +465,30 @@ const routes = {
 const apiKeyProviders = VOICE_PROVIDER_OPTIONS.map(p => p.value).filter(isApiKeyProvider)
 type UnavailableReasons = Partial<Record<VoiceProvider | 'chained', string>>
 
+/** Local needs no key: it can dictate or speak once a model for that is downloaded. */
+function localUnavailable(offered: boolean, status: LocalModelsStatus | undefined, kind: 'stt' | 'tts'): string | undefined {
+  if (!offered) return 'Not available on this server'
+  if (status && !status.models.some(model => model.kind === kind && model.installed)) return 'Download a model'
+  return undefined
+}
+
+function LocalConnectionRow({ status, open, onToggle }: { status: LocalModelsStatus | undefined; open: boolean; onToggle: () => void }) {
+  const installed = status?.models.filter(model => model.installed) ?? []
+  return (
+    <SettingRow
+      name="Local"
+      status={status && (installed.length
+        ? `Downloaded: ${installed.map(model => model.label).join(', ')}`
+        : 'Download a model to use speech models on this computer.')}
+      right={
+        <Button size="sm" variant="soft" onClick={onToggle} aria-expanded={open} data-testid="local-voice-models-toggle">
+          {open ? 'Hide models' : 'Models'}
+        </Button>
+      }
+    />
+  )
+}
+
 function ProviderRow({ role, routing, unavailable, disabled, legacy }: {
   role: keyof VoiceRouting
   routing: VoiceRouting
@@ -473,7 +499,9 @@ function ProviderRow({ role, routing, unavailable, disabled, legacy }: {
   const update = useUpdateSettings()
   const { label, providers, help } = routes[role]
   const value = routing[role]
-  const options = VOICE_PROVIDER_OPTIONS.filter(p => providers.some(id => id === p.value))
+  // An older host takes one provider for everything, from the ones it knows.
+  const offered: readonly VoiceProvider[] = legacy ? LEGACY_VOICE_PROVIDERS : providers
+  const options = VOICE_PROVIDER_OPTIONS.filter(p => offered.includes(p.value))
   const selected = options.find(p => p.value === value)
   const id = `${role}-provider`
   const chained = value === 'chained'
@@ -506,7 +534,8 @@ function ProviderRow({ role, routing, unavailable, disabled, legacy }: {
             const next = role === 'conversation' && choice === 'chained' ? 'chained' : provider
             if (choice !== 'off' && (!next || unavailable[next])) return
             if (legacy) {
-              if (provider) update.mutate({ voice: { sttProvider: provider } }, { onSuccess: () => readAloud.resetConnection() })
+              const sttProvider = LEGACY_VOICE_PROVIDERS.find(id => id === provider)
+              if (sttProvider) update.mutate({ voice: { sttProvider } }, { onSuccess: () => readAloud.resetConnection() })
               return
             }
             const voice = { routing: { [role]: next ?? null } }
@@ -554,6 +583,9 @@ export function VoiceTab() {
   const isPlatformConnected = platformAuth?.connected ?? false
   const routing = voiceRouting(settings?.voice)
   const legacy = !settings?.voice?.routing
+  const localOffered = offersLocalVoiceModels()
+  const { data: localModels } = useLocalModels({ enabled: showAdminFeatures && localOffered })
+  const [localOpen, setLocalOpen] = useState<boolean | null>(null)
   const unavailable: UnavailableReasons = {}
   if (!isPlatformConnected) unavailable.platform = 'Sign in required'
   for (const provider of apiKeyProviders) {
@@ -561,8 +593,16 @@ export function VoiceTab() {
       unavailable[provider] = 'Requires API key'
     }
   }
-  if (!routing.stt || !routing.tts) unavailable.chained = 'Choose both speech providers to use this mode.'
-  else if (unavailable[routing.stt] || unavailable[routing.tts]) unavailable.chained = 'Connect both speech providers to use this mode.'
+  // A keyed connection is ready for all of its roles at once; Local, per role.
+  const unavailableFor: Record<keyof VoiceRouting, UnavailableReasons> = {
+    stt: { ...unavailable, local: localUnavailable(localOffered, localModels, 'stt') },
+    tts: { ...unavailable, local: localUnavailable(localOffered, localModels, 'tts') },
+    conversation: { ...unavailable },
+  }
+  if (!routing.stt || !routing.tts) unavailableFor.conversation.chained = 'Choose both speech providers to use this mode.'
+  else if (unavailableFor.stt[routing.stt] || unavailableFor.tts[routing.tts]) unavailableFor.conversation.chained = 'Connect both speech providers to use this mode.'
+  // Open by default where Local is in use; otherwise one click away.
+  const showLocalModels = localOpen ?? (routing.stt === 'local' || routing.tts === 'local')
 
   return (
     <div className="space-y-6">
@@ -572,7 +612,7 @@ export function VoiceTab() {
         <SettingsSection title={legacy ? 'Voice provider' : 'Providers'}>
           <SettingsCard>
             {(['stt', 'tts', 'conversation'] as const).map(role => (!legacy || role === 'stt') && (
-              <ProviderRow key={role} role={role} routing={routing} unavailable={unavailable} disabled={isLoading} legacy={legacy} />
+              <ProviderRow key={role} role={role} routing={routing} unavailable={unavailableFor[role]} disabled={isLoading} legacy={legacy} />
             ))}
           </SettingsCard>
         </SettingsSection>
@@ -607,12 +647,17 @@ export function VoiceTab() {
                   <VoiceApiKeyInput provider={provider} disabled={isLoading} />
                 </div>
               ))}
+              {localOffered && (
+                <LocalConnectionRow status={localModels} open={showLocalModels} onToggle={() => setLocalOpen(!showLocalModels)} />
+              )}
             </SettingsCard>
           </SettingsSection>
 
+          {localOffered && showLocalModels && <LocalVoiceModels />}
+
           {ttsAvailable && isAuthMode && <DefaultVoiceSection disabled={isLoading} />}
 
-          {routing.stt && !unavailable[routing.stt] && (
+          {routing.stt && !unavailableFor.stt[routing.stt] && (
             <SettingsSection title="Test">
               <SettingsCard className="py-3 px-4">
                 <VoiceTest />

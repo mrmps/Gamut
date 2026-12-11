@@ -1,6 +1,6 @@
 import type { VoiceProvider } from '@shared/lib/config/settings'
 
-export type ApiKeyProvider = Exclude<VoiceProvider, 'platform'>
+export type ApiKeyProvider = Exclude<VoiceProvider, 'platform' | 'local'>
 
 export interface VoiceProviderOption {
   value: VoiceProvider

@@ -1,0 +1,226 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useRef, useState } from 'react'
+import { Check, Download, ExternalLink, Loader2, Trash2, X } from 'lucide-react'
+import { Button } from '@renderer/components/ui/button'
+import { Progress } from '@renderer/components/ui/progress'
+import { apiFetch } from '@renderer/lib/api'
+import type { LocalVoiceModel } from '@shared/lib/voice/local/catalog'
+import type { LocalModelDownload } from '@shared/lib/voice/local/model-download'
+import type { WorkerRuntimeInfo } from '@shared/lib/voice/local/worker-protocol'
+import type { GpuRuntimeStatus } from '@shared/lib/voice/local/gpu-runtime'
+import { SettingsCard, SettingsSection } from './setting-row'
+import { RadioIndicator } from './provider-card'
+
+export interface LocalModelsStatus {
+  supported: boolean
+  models: Array<LocalVoiceModel & { installed: boolean }>
+  downloads: LocalModelDownload[]
+  selectedSttModel: string | null
+  runtime: WorkerRuntimeInfo | null
+  gpu: GpuRuntimeStatus
+}
+
+const QUERY_KEY = ['voice-local-models']
+
+function megabytes(bytes: number): string {
+  return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`
+}
+
+const PHASE_LABEL: Record<LocalModelDownload['phase'], string> = {
+  starting: 'Starting',
+  downloading: 'Downloading',
+  verifying: 'Checking',
+  unpacking: 'Unpacking',
+}
+
+/** What Local can download and has, admin-only like the provider choice. */
+export function useLocalModels({ enabled = true }: { enabled?: boolean } = {}) {
+  return useQuery<LocalModelsStatus>({
+    queryKey: QUERY_KEY,
+    enabled,
+    queryFn: async () => {
+      const res = await apiFetch('/api/voice/local/models')
+      if (!res.ok) throw new Error(`Voice models could not be loaded (${res.status}).`)
+      return res.json() as Promise<LocalModelsStatus>
+    },
+    // Poll while something downloads; the bar moves and an install lands.
+    refetchInterval: (query) => (query.state.data?.downloads.some((download) => download.state === 'running') ? 1000 : false),
+  })
+}
+
+function runtimeLine(status: LocalModelsStatus): string {
+  const runtime = status.runtime
+  if (!runtime) return status.gpu.driver && status.gpu.installed ? 'Will use the GPU when a model first loads.' : 'Runs on the CPU, 2 threads per model. Models load on first use.'
+  if (runtime.provider === 'cuda') return `Speech-to-text runs on the NVIDIA GPU (CUDA); speech is generated on the CPU, ${runtime.threads} threads.`
+  const fallback = runtime.gpuFallbackReason ? ` GPU runtime present but not used: ${runtime.gpuFallbackReason}` : ''
+  return `Running on the CPU, ${runtime.threads} threads per model.${fallback}`
+}
+
+function ModelRow({ model, download, selected, onSelect, busy, act }: {
+  model: LocalModelsStatus['models'][number]
+  download?: LocalModelDownload
+  selected: boolean
+  onSelect?: () => void
+  busy: boolean
+  act: (action: 'download' | 'cancel' | 'delete') => void
+}) {
+  const running = download?.state === 'running'
+  const failed = download?.state === 'failed'
+  const percent = download && download.totalBytes ? (download.completedBytes / download.totalBytes) * 100 : 0
+  const details = (
+    <div className="min-w-0 space-y-0.5">
+      <div className="flex items-center gap-2 text-sm font-medium">
+        {model.label}
+        {model.installed && !onSelect && (
+          <span className="text-xs px-2 py-0.5 rounded-full bg-green-500/10 text-green-700 dark:text-green-400">Downloaded</span>
+        )}
+      </div>
+      <p className="text-xs text-muted-foreground">{model.description}</p>
+      <p className="text-[11px] text-muted-foreground">
+        {megabytes(model.archive.sizeBytes)} download · {megabytes(model.installedBytes)} on disk · {model.languageSummary} ·{' '}
+        <a
+          href={model.license.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-primary hover:underline inline-flex items-center gap-0.5"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {model.license.name}<ExternalLink className="h-3 w-3" />
+        </a>
+      </p>
+      {model.license.notice && <p className="text-[11px] text-muted-foreground">{model.license.notice}</p>}
+    </div>
+  )
+  // Only a downloaded model can be chosen; the others show their radio empty and dimmed beside Download.
+  const choosable = model.installed && !busy
+  const choose = () => { if (choosable && !selected) onSelect?.() }
+  return (
+    <div className="py-3 px-4 space-y-2" data-testid={`local-voice-model-${model.id}`}>
+      <div className="flex items-start justify-between gap-3">
+        {onSelect ? (
+          // A div rather than a <button>: the details carry a real link (the licence).
+          <div
+            role="radio"
+            aria-checked={selected}
+            aria-disabled={!choosable || undefined}
+            tabIndex={model.installed ? 0 : -1}
+            onClick={choose}
+            onKeyDown={(e) => {
+              if (e.target !== e.currentTarget) return
+              if (e.key === ' ' || e.key === 'Enter') {
+                e.preventDefault()
+                choose()
+              }
+            }}
+            className={`flex min-w-0 flex-1 items-start gap-3 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 ${
+              model.installed ? 'cursor-pointer' : 'cursor-default'
+            }`}
+          >
+            <RadioIndicator selected={selected} disabled={!model.installed} />
+            {details}
+          </div>
+        ) : details}
+        <div className="flex shrink-0 items-center gap-2">
+          {model.installed ? (
+            <Button size="sm" variant="ghost" onClick={() => act('delete')} disabled={busy} aria-label={`Delete ${model.label}`}>
+              <Trash2 className="h-4 w-4" />
+            </Button>
+          ) : running ? (
+            <Button size="sm" variant="ghost" onClick={() => act('cancel')} disabled={busy} aria-label={`Cancel downloading ${model.label}`}>
+              <X className="h-4 w-4" />
+            </Button>
+          ) : (
+            <Button size="sm" variant="outline" onClick={() => act('download')} disabled={busy}>
+              <Download className="h-4 w-4 mr-1" />{failed ? 'Retry' : 'Download'}
+            </Button>
+          )}
+        </div>
+      </div>
+      {running && download && (
+        <div className="space-y-1">
+          <Progress percent={percent} role="progressbar" aria-label={`Downloading ${model.label}`} aria-valuenow={Math.floor(percent)} aria-valuemin={0} aria-valuemax={100} />
+          <p className="text-[11px] text-muted-foreground">
+            {PHASE_LABEL[download.phase]} {download.totalBytes ? `${megabytes(download.completedBytes)} of ${megabytes(download.totalBytes)}` : ''}
+          </p>
+        </div>
+      )}
+      {failed && <p className="text-xs text-destructive">{download?.error}</p>}
+    </div>
+  )
+}
+
+/** Settings → Voice for the Local provider: which models are on this computer, and getting more. */
+export function LocalVoiceModels() {
+  const { data, isLoading, error } = useLocalModels()
+  const queryClient = useQueryClient()
+  const [busy, setBusy] = useState(false)
+  const installedCount = data?.models.filter((model) => model.installed).length ?? 0
+  const lastInstalled = useRef(installedCount)
+
+  // An install that lands changes what voice can do: dictation, voices, the Test row.
+  useEffect(() => {
+    if (installedCount !== lastInstalled.current) {
+      lastInstalled.current = installedCount
+      void queryClient.invalidateQueries({ queryKey: ['voice-configured'] })
+    }
+  }, [installedCount, queryClient])
+
+  if (isLoading) return <SettingsSection title="Local models"><SettingsCard className="py-3 px-4"><Loader2 className="h-4 w-4 animate-spin" /></SettingsCard></SettingsSection>
+  if (error || !data) return <SettingsSection title="Local models"><SettingsCard className="py-3 px-4 text-sm text-destructive">{error instanceof Error ? error.message : 'Voice models could not be loaded.'}</SettingsCard></SettingsSection>
+  if (!data.supported) {
+    return (
+      <SettingsSection title="Local models">
+        <SettingsCard className="py-3 px-4 text-sm text-muted-foreground">This server cannot run speech models. Pick another provider.</SettingsCard>
+      </SettingsSection>
+    )
+  }
+
+  const act = async (model: LocalVoiceModel, action: 'download' | 'cancel' | 'delete') => {
+    setBusy(true)
+    try {
+      const path = action === 'delete' ? `/api/voice/local/models/${model.id}` : `/api/voice/local/models/${model.id}/download`
+      await apiFetch(path, { method: action === 'download' ? 'POST' : 'DELETE' })
+    } finally {
+      setBusy(false)
+      await queryClient.invalidateQueries({ queryKey: QUERY_KEY })
+    }
+  }
+
+  const select = async (model: LocalVoiceModel) => {
+    setBusy(true)
+    try {
+      await apiFetch(`/api/voice/local/models/${model.id}/dictation`, { method: 'PUT' })
+    } finally {
+      setBusy(false)
+      await queryClient.invalidateQueries({ queryKey: QUERY_KEY })
+    }
+  }
+
+  const group = (kind: LocalVoiceModel['kind']) => data.models.filter((model) => model.kind === kind).map((model) => (
+    <ModelRow
+      key={model.id}
+      model={model}
+      download={data.downloads.find((entry) => entry.model === model.id)}
+      selected={model.installed && data.selectedSttModel === model.id}
+      onSelect={kind === 'stt' ? () => { void select(model) } : undefined}
+      busy={busy}
+      act={(action) => { void act(model, action) }}
+    />
+  ))
+
+  return (
+    <>
+      <SettingsSection title="Local speech-to-text models" data-testid="local-voice-stt-models">
+        <p className="text-[11px] text-muted-foreground px-1">When Local is the speech-to-text provider, it uses the model you choose.</p>
+        <SettingsCard className="divide-y" role="radiogroup" aria-label="Dictation model">{group('stt')}</SettingsCard>
+      </SettingsSection>
+      <SettingsSection title="Local text-to-speech models" data-testid="local-voice-tts-models">
+        <SettingsCard className="divide-y">{group('tts')}</SettingsCard>
+      </SettingsSection>
+      <p className="px-1 text-[11px] text-muted-foreground flex items-center gap-1" data-testid="local-voice-runtime">
+        {data.runtime?.provider === 'cuda' && <Check className="h-3 w-3" />}
+        {runtimeLine(data)}
+      </p>
+    </>
+  )
+}

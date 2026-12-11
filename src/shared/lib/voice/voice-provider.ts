@@ -5,12 +5,13 @@ import type { LiveConversationProvider } from './live-types'
 import type { VoiceConversationEngine } from './conversation-types'
 import type { TtsVoiceInfo } from './tts-preferences'
 import type { SttProtocol, VoiceTokenResponse } from './stt-protocol'
+import type { VoiceRouting } from './routing'
 
 /**
  * The global settings a voice provider reads its key from. Methods that take
  * them use the settings the request already read, and read them when absent.
  */
-export type VoiceProviderSettings = Pick<AppSettings, 'apiKeys' | 'platformAuth'>
+export type VoiceProviderSettings = Pick<AppSettings, 'apiKeys' | 'platformAuth' | 'voice'>
 
 export interface SttProvider {
   getSttProtocol(): SttProtocol
@@ -36,10 +37,10 @@ export abstract class BaseVoiceProvider {
   abstract readonly id: VoiceProvider
   abstract readonly name: string
 
-  /** Which field in ApiKeySettings stores this provider's key. */
-  protected abstract readonly settingsKeyField: keyof ApiKeySettings
-  /** Environment variable name for this provider's key. */
-  protected abstract readonly envVarName: string
+  /** Which field in ApiKeySettings stores this provider's key; absent for a provider that needs none. */
+  protected readonly settingsKeyField?: keyof ApiKeySettings
+  /** Environment variable name for this provider's key; absent for a provider that needs none. */
+  protected readonly envVarName?: string
 
   /** Check whether an API key is configured and its source. */
   async getApiKeyStatus(settings?: VoiceProviderSettings): Promise<ApiKeyStatus> {
@@ -48,10 +49,10 @@ export abstract class BaseVoiceProvider {
 
   /** {@link getApiKeyStatus} from settings already read. */
   apiKeyStatusFrom(settings: VoiceProviderSettings): ApiKeyStatus {
-    if (settings.apiKeys?.[this.settingsKeyField]) {
+    if (this.settingsKeyField && settings.apiKeys?.[this.settingsKeyField]) {
       return { isConfigured: true, source: 'settings' }
     }
-    if (process.env[this.envVarName]) {
+    if (this.envVarName && process.env[this.envVarName]) {
       return { isConfigured: true, source: 'env' }
     }
     return { isConfigured: false, source: 'none' }
@@ -64,9 +65,18 @@ export abstract class BaseVoiceProvider {
 
   /** {@link getEffectiveApiKey} from settings already read. */
   effectiveApiKeyFrom(settings: VoiceProviderSettings): string | undefined {
-    const fromSettings = settings.apiKeys?.[this.settingsKeyField]
+    const fromSettings = this.settingsKeyField ? settings.apiKeys?.[this.settingsKeyField] : undefined
     if (fromSettings) return fromSettings
-    return process.env[this.envVarName]
+    return this.envVarName ? process.env[this.envVarName] : undefined
+  }
+
+  /**
+   * Whether this connection can do `role` now. One with a key is ready for all
+   * of its roles once the key is set; Local is ready for a role once a model
+   * for it is downloaded.
+   */
+  isReadyFor(_role: keyof VoiceRouting, settings: VoiceProviderSettings): boolean {
+    return this.apiKeyStatusFrom(settings).isConfigured
   }
 
   /** Validate an API key. Returns { valid: true } or { valid: false, error: string }. */
