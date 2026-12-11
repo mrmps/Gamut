@@ -6,19 +6,21 @@ import { TavusCall } from './call'
 
 const messageSchema = z.object({
   message_type: z.literal('conversation'), event_type: z.string(), conversation_id: z.string(),
+  turn_idx: z.number().int().optional(),
   properties: z.object({
     role: z.string().optional(), speech: z.string().optional(), name: z.string().optional(),
-    tool_call_id: z.string().min(1).max(200).optional(), arguments: z.unknown().optional(),
+    tool_call_id: z.string().min(1).max(200).refine(id => jsonBytes(id) <= 400).optional(), arguments: z.unknown().optional(),
   }),
 })
 const requestSchema = z.object({ request: z.string().trim().min(1).max(4000) })
 
 // Daily app messages have a 4 KB limit including the JSON envelope and tool id.
+const encoder = new TextEncoder()
+const jsonBytes = (text: string) => encoder.encode(JSON.stringify(text)).length
 function fitMessage(text: string) {
-  const encoder = new TextEncoder()
   let body = text.slice(0, 3400)
-  while (encoder.encode(JSON.stringify(body)).length > 3400) body = body.slice(0, Math.floor(body.length * 0.9))
-  return body.length === text.length ? text : body + '… [full reply in chat]'
+  while (jsonBytes(body) > 3400) body = body.slice(0, Math.floor(body.length * 0.9))
+  return body.length === text.length ? text : body.toWellFormed() + '… [full reply in chat]'
 }
 
 export class TavusConversationAdapter implements VoiceConversationAdapter {
@@ -37,7 +39,7 @@ export class TavusConversationAdapter implements VoiceConversationAdapter {
   private transcript: VoiceTranscriptEntry[] = []
   private releaseAudio?: () => void
   private seen = new Set<string>()
-  private heardUser = false
+  private userTurn?: { index?: number }
   private pending?: string
   private reply = ''
   private complete = false
@@ -53,8 +55,11 @@ export class TavusConversationAdapter implements VoiceConversationAdapter {
 
   constructor(private context: VoiceConversationContext, private events: VoiceConversationEvents) {}
 
+  private readonly onPageHide = () => this.close()
+
   async start() {
     if (this.closed) return
+    window.addEventListener('pagehide', this.onPageHide)
     this.releaseAudio = readAloud.suspend()
     try { await this.call.start(this.context) }
     catch (error) { if (!this.closed) { this.close(); throw error } }
@@ -63,7 +68,7 @@ export class TavusConversationAdapter implements VoiceConversationAdapter {
   private receive(data: unknown, conversationId: string, toolName: string) {
     const message = messageSchema.safeParse(data)
     if (!message.success || message.data.conversation_id !== conversationId) return
-    const { event_type: event, properties: props } = message.data
+    const { event_type: event, properties: props, turn_idx: turn } = message.data
     if (event === 'conversation.tool_call') {
       const id = props.tool_call_id
       if (!id || props.name !== toolName || this.seen.has(id)) return
@@ -73,12 +78,15 @@ export class TavusConversationAdapter implements VoiceConversationAdapter {
         try { args = JSON.parse(args) } catch { args = null }
       }
       const parsed = requestSchema.safeParse(args)
-      if (!parsed.success || !this.heardUser || this.paused || this.micMuted || !this.ready) {
+      // Older events omit the turn index. When present, reject stale calls
+      // without consuming the latest utterance.
+      const matches = this.userTurn && (this.userTurn.index === undefined || turn === undefined || turn === this.userTurn.index)
+      if (!parsed.success || !matches || this.paused || this.micMuted || !this.ready) {
         this.result(id, 'Request unavailable. Ask the person to repeat it.', 'error')
         return
       }
       // A greeting, prior history or tool result alone must never initiate work.
-      this.heardUser = false
+      this.userTurn = undefined
       if (this.pending) this.result(this.pending, 'Replaced by a newer request.', 'error')
       this.pending = id
       // The coordinator synchronously resets the previous reply on submission.
@@ -92,16 +100,16 @@ export class TavusConversationAdapter implements VoiceConversationAdapter {
     const user = props.role === 'user'
     if (user && (this.paused || this.micMuted)) return
     if (event === 'conversation.utterance' && props.speech?.trim()) {
-      if (user) this.heardUser = true
+      // Only a transcribed utterance may authorize work. A speaking indicator
+      // can fire for noise and must not grant a second request for the same turn.
+      if (user) this.userTurn = { index: turn }
       const piece: VoiceTranscriptEntry = { role: user ? 'user' : 'assistant', text: props.speech.trim() }
       this.transcript = [...this.transcript, piece]
       if (user || !this.outputMuted) this.events.onSpeech?.(piece)
     } else if (event === 'conversation.started_speaking' || event === 'conversation.stopped_speaking') {
       const speaking = event === 'conversation.started_speaking'
-      if (user) {
-        this.userSpeaking = speaking
-        if (speaking) this.heardUser = true
-      } else this.assistantSpeaking = speaking
+      if (user) this.userSpeaking = speaking
+      else this.assistantSpeaking = speaking
     }
     this.publish()
   }
@@ -112,7 +120,7 @@ export class TavusConversationAdapter implements VoiceConversationAdapter {
       case 'state':
         this.state = event.state
         // Older agent streams have no explicit turn outcome.
-        if (this.complete && !this.busy) this.finish('completed')
+        if (!this.resolved && this.complete && !this.busy) this.finish('completed')
         break
       case 'reset':
         this.resetReply()
@@ -173,14 +181,14 @@ export class TavusConversationAdapter implements VoiceConversationAdapter {
   setPaused(paused: boolean) {
     this.paused = paused
     this.call.setMicrophoneMuted(paused || this.micMuted)
-    if (paused) this.heardUser = this.userSpeaking = false
+    if (paused) { this.userTurn = undefined; this.userSpeaking = false }
     else this.flush()
     this.publish()
   }
   setMicrophoneMuted(muted: boolean) {
     this.micMuted = muted
     this.call.setMicrophoneMuted(this.paused || muted)
-    if (muted) this.heardUser = this.userSpeaking = false
+    if (muted) { this.userTurn = undefined; this.userSpeaking = false }
     this.publish()
   }
   setOutputMuted(muted: boolean) {
@@ -189,7 +197,7 @@ export class TavusConversationAdapter implements VoiceConversationAdapter {
   }
   pressMic() {
     if (!this.ready || this.paused || this.closed) return
-    this.heardUser = false
+    this.userTurn = undefined
     this.call.send('interrupt')
     if (this.pending) this.finish('cancelled')
     if (this.state.active || this.state.awaiting) void this.events.onCommand({ type: 'cancel' })
@@ -197,6 +205,7 @@ export class TavusConversationAdapter implements VoiceConversationAdapter {
   close() {
     if (this.closed) return
     this.closed = true
+    window.removeEventListener('pagehide', this.onPageHide)
     this.ready = false
     this.videoStream = undefined
     this.assistantSpeaking = this.userSpeaking = false

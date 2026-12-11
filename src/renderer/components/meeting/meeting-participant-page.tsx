@@ -125,9 +125,9 @@ function Participant({ agentSlug, agentAvatar, sessionId, meeting, token }: Part
   const voiceProblem = useVoiceConversationProblem()
   const fault = voiceProblem ?? voice.error ?? sendError
   // A silent or listening bot plays nothing into the call, whatever the voice model does.
-  // The mute is per engine run, so it is applied again after every reconnect.
+  // Set it before the first remote audio track can start playback.
   const setOutputMuted = voice.setOutputMuted
-  useEffect(() => { if (voice.ready) setOutputMuted(!spoken) }, [voice.ready, spoken, setOutputMuted])
+  useEffect(() => { setOutputMuted(!spoken) }, [spoken, setOutputMuted])
   // Tell the voice model who is in the room whenever that changes, and again
   // after a reconnect (the host also puts the roster in the prompt at mint time,
   // so this only has to cover changes during one engine run).
