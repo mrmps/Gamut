@@ -11,6 +11,7 @@ const requests: Array<{ path: string; method: string }> = []
 vi.mock('@renderer/lib/api', () => ({
   apiFetch: vi.fn(async (path: string, init?: RequestInit) => {
     requests.push({ path, method: init?.method ?? 'GET' })
+    if (init?.method === 'DELETE') return new Response(JSON.stringify({ error: 'Could not remove the folder.' }), { status: 500 })
     if (init?.method) return new Response(JSON.stringify({}))
     return new Response(JSON.stringify({
       supported: true,
@@ -63,5 +64,12 @@ describe('LocalVoiceModels', () => {
     await screen.findByRole('radiogroup', { name: 'Dictation model' })
     fireEvent.click(screen.getAllByRole('link', { name: /NVIDIA Open Model License/ })[1])
     expect(writes()).toEqual([])
+  })
+  it('says why a request was refused', async () => {
+    renderWithProviders(<LocalVoiceModels />)
+    await screen.findByRole('radiogroup', { name: 'Dictation model' })
+    fireEvent.click(screen.getAllByRole('button', { name: /Delete Nemotron Speech/ })[0])
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not remove the folder.')
+    expect(writes()).toEqual([{ path: '/api/voice/local/models/nemotron-en', method: 'DELETE' }])
   })
 })

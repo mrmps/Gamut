@@ -3,7 +3,7 @@ import { Authenticated, IsAdmin } from '../middleware/auth'
 import { getSettings, mutateSettings } from '@shared/lib/config/settings'
 import { getServerCapabilities } from '@shared/lib/facts/server-facts'
 import { findLocalVoiceModel } from '@shared/lib/voice/local/catalog'
-import { deleteLocalModel, isLocalModelInstalled, localModelSummaries, resolveLocalSttModel } from '@shared/lib/voice/local/model-store'
+import { deleteLocalModel, isLocalModelInstalled, localModelSummaries, resolveLocalSttModel, workerModelSpec } from '@shared/lib/voice/local/model-store'
 import { cancelLocalModelDownload, listLocalModelDownloads, startLocalModelDownload } from '@shared/lib/voice/local/model-download'
 import { voiceWorker } from '@shared/lib/voice/local/worker-host'
 import { gpuRuntimeStatus } from '@shared/lib/voice/local/gpu-runtime'
@@ -66,9 +66,9 @@ voiceLocal.delete('/models/:id/download', IsAdmin(), async (c) => {
 voiceLocal.delete('/models/:id', IsAdmin(), async (c) => {
   const model = localModelParam(c)
   if (model instanceof Response) return model
-  // A loaded model is let go with the worker, which starts again on next use.
-  await voiceWorker.stop()
   await deleteLocalModel(model)
+  // Loaded models are in memory, so sessions using this one finish; the worker drops it after them.
+  voiceWorker.unload(workerModelSpec(model))
   return c.json({ deleted: true })
 })
 

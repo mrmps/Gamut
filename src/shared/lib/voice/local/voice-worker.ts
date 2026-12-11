@@ -221,6 +221,8 @@ function referenceClip(file: string) {
   return clip
 }
 
+// The worker's own timer: it is a process apart, with no task manager, and
+// this only frees its memory.
 const unloadTimer = setInterval(() => {
   const cutoff = Date.now() - IDLE_UNLOAD_MS
   let dropped = false
@@ -554,6 +556,12 @@ function handle(message: HostToWorker): void {
         return
       case 'extract':
         background(extract(message).catch((error) => fail(message.id, error)), { name: 'voice-worker.extract' })
+        return
+      case 'unload':
+        recognizers.delete(message.dir)
+        synthesizers.delete(message.dir)
+        for (const clip of referenceClips.keys()) if (clip.startsWith(message.dir)) referenceClips.delete(clip)
+        setImmediate(collect)
         return
       case 'shutdown':
         process.exit(0)

@@ -154,6 +154,7 @@ export function LocalVoiceModels() {
   const { data, isLoading, error } = useLocalModels()
   const queryClient = useQueryClient()
   const [busy, setBusy] = useState(false)
+  const [actionError, setActionError] = useState<string | null>(null)
   const installedCount = data?.models.filter((model) => model.installed).length ?? 0
   const lastInstalled = useRef(installedCount)
 
@@ -175,26 +176,31 @@ export function LocalVoiceModels() {
     )
   }
 
-  const act = async (model: LocalVoiceModel, action: 'download' | 'cancel' | 'delete') => {
+  /** One request at a time; what went wrong shows above the lists until the next one. */
+  const request = async (path: string, method: 'POST' | 'PUT' | 'DELETE', failure: string) => {
     setBusy(true)
+    setActionError(null)
     try {
-      const path = action === 'delete' ? `/api/voice/local/models/${model.id}` : `/api/voice/local/models/${model.id}/download`
-      await apiFetch(path, { method: action === 'download' ? 'POST' : 'DELETE' })
+      const res = await apiFetch(path, { method })
+      if (!res.ok) {
+        const body = await res.json().catch(() => null) as { error?: string } | null
+        setActionError(body?.error ?? `${failure} (${res.status}).`)
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : failure)
     } finally {
       setBusy(false)
       await queryClient.invalidateQueries({ queryKey: QUERY_KEY })
     }
   }
 
-  const select = async (model: LocalVoiceModel) => {
-    setBusy(true)
-    try {
-      await apiFetch(`/api/voice/local/models/${model.id}/dictation`, { method: 'PUT' })
-    } finally {
-      setBusy(false)
-      await queryClient.invalidateQueries({ queryKey: QUERY_KEY })
-    }
+  const act = (model: LocalVoiceModel, action: 'download' | 'cancel' | 'delete') => {
+    if (action === 'download') return request(`/api/voice/local/models/${model.id}/download`, 'POST', `Could not download ${model.label}`)
+    if (action === 'cancel') return request(`/api/voice/local/models/${model.id}/download`, 'DELETE', 'Could not cancel the download')
+    return request(`/api/voice/local/models/${model.id}`, 'DELETE', `Could not delete ${model.label}`)
   }
+
+  const select = (model: LocalVoiceModel) => request(`/api/voice/local/models/${model.id}/dictation`, 'PUT', `Could not use ${model.label} for dictation`)
 
   const group = (kind: LocalVoiceModel['kind']) => data.models.filter((model) => model.kind === kind).map((model) => (
     <ModelRow
@@ -210,6 +216,7 @@ export function LocalVoiceModels() {
 
   return (
     <>
+      {actionError && <p className="px-1 text-xs text-destructive" role="alert" data-testid="local-voice-action-error">{actionError}</p>}
       <SettingsSection title="Local speech-to-text models" data-testid="local-voice-stt-models">
         <p className="text-[11px] text-muted-foreground px-1">When Local is the speech-to-text provider, it uses the model you choose.</p>
         <SettingsCard className="divide-y" role="radiogroup" aria-label="Dictation model">{group('stt')}</SettingsCard>

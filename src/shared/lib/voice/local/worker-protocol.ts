@@ -35,6 +35,8 @@ export type HostToWorker =
   /** Whole-file transcription; float samples at any rate. Runs behind live dictation. */
   | { op: 'transcribe'; id: string; model: WorkerModelSpec; samples: Float32Array; sampleRate: number; language?: string }
   | { op: 'extract'; id: string; archive: string; dest: string }
+  /** Drop a model's cached handles (it was deleted); sessions already using it keep theirs. */
+  | { op: 'unload'; dir: string }
   | { op: 'shutdown' }
 
 export type SttEventType = 'interim' | 'final' | 'speech_started' | 'speech_ended' | 'finalized'

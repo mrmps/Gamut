@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installVoiceWorkerLauncher, voiceWorker, type VoiceWorkerLauncher, type WorkerProcess } from './worker-host'
 import type { HostToWorker, WorkerModelSpec, WorkerToHost } from './worker-protocol'
 
@@ -95,11 +95,37 @@ describe('the voice worker host', () => {
     expect(worker.posted.map((message) => message.op)).toEqual(['stt.open', 'stt.audio', 'stt.close'])
   })
 
-  it('reports a session that could not open', async () => {
-    const opening = voiceWorker.openStt(model, undefined, () => {}, () => {})
+  it('reports a session that could not open once, through the open', async () => {
+    const errors: string[] = []
+    const opening = voiceWorker.openStt(model, undefined, () => {}, (message) => errors.push(message))
     const id = await started[0].idOf('stt.open')
     started[0].say({ ev: 'error', id, message: 'Model file missing: tokens.txt' })
     await expect(opening).rejects.toThrow('Model file missing')
+    expect(errors).toEqual([])
+  })
+
+  it('posts nothing more for a session the worker lost, so cleanup starts no new worker', async () => {
+    const errors: string[] = []
+    const opening = voiceWorker.openStt(model, undefined, () => {}, (message) => errors.push(message))
+    const id = await started[0].idOf('stt.open')
+    started[0].say({ ev: 'done', id: `${id}:open` })
+    const session = await opening
+    started[0].exit(1)
+    expect(errors).toEqual(['The voice engine stopped unexpectedly. Try again.'])
+    session.audio(new Uint8Array(4))
+    await session.close(false)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(started).toHaveLength(1)
+  })
+
+  it('lets a deleted model go only from a running worker', async () => {
+    voiceWorker.unload(model)
+    expect(started).toHaveLength(0)
+    const transcript = voiceWorker.transcribe(model, new Float32Array(16), 16_000)
+    started[0].say({ ev: 'done', id: await started[0].idOf('transcribe'), text: '' })
+    await transcript
+    voiceWorker.unload(model)
+    await vi.waitFor(() => expect(started[0].posted.at(-1)).toEqual({ op: 'unload', dir: model.dir }))
   })
 
   it('stops the worker, failing anyone still waiting', async () => {

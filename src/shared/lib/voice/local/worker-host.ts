@@ -199,22 +199,33 @@ class VoiceWorkerHost {
         else resolve()
       })
     })
+    let isOpen = false
     let closed = false
     let closeResolve: (() => void) | null = null
     this.listeners.set(id, (message) => {
       if (message.ev === 'stt') onEvent(message.type, message.text)
       else if (message.ev === 'error') {
-        // An open that failed reports under the session's own id.
+        this.listeners.delete(id)
+        // An open that failed reports under the session's own id, and only through the open.
         this.listeners.get(`${id}:open`)?.(message)
-        if (!closed) onError(message.message)
+        if (isOpen && !closed) onError(message.message)
+        // A failed session posts nothing more: no audio, and no close that would start a worker for it.
+        closed = true
         closeResolve?.()
       } else if (message.ev === 'done') {
         this.listeners.delete(id)
         closeResolve?.()
       }
     })
-    await this.post({ op: 'stt.open', id, model, language })
-    await opened
+    try {
+      await this.post({ op: 'stt.open', id, model, language })
+      await opened
+    } catch (error) {
+      this.listeners.delete(id)
+      this.listeners.delete(`${id}:open`)
+      throw error
+    }
+    isOpen = true
     return {
       audio: (pcm) => { if (!closed) this.postSoon({ op: 'stt.audio', id, pcm }) },
       finalize: () => { if (!closed) this.postSoon({ op: 'stt.finalize', id }) },
@@ -277,6 +288,12 @@ class VoiceWorkerHost {
         reject(error)
       })
     })
+  }
+
+  /** Let a deleted model go, if a worker is running; never starts one for it. */
+  unload(model: WorkerModelSpec): void {
+    if (!this.worker) return
+    this.postSoon({ op: 'unload', dir: model.dir })
   }
 
   extract(archive: string, dest: string, onProgress: (done: number, total: number) => void): Promise<void> {

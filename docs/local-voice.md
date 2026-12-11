@@ -23,7 +23,7 @@ Code: `src/shared/lib/voice/local/`, plus the dictation socket (`src/main/local-
 
 The models run in `voice-worker.ts`, a process of its own, never the main process: sherpa-onnx decodes synchronously. The desktop app starts it as an Electron utility process (the launcher is installed by `src/main/index.ts`); the web server forks it with `serialization: 'advanced'`. Shared code never imports Electron. `worker-host.ts` is the host's end: it starts the worker on first use, fails every request in flight if it exits, and starts a new one on the next request.
 
-- **Two threads per model** (`GAMUT_VOICE_THREADS` to change), and models unused for 10 minutes are unloaded.
+- **Two threads per model** (`GAMUT_VOICE_THREADS` to change), and models unused for 10 minutes are unloaded, on the worker's own timer: it is a process apart, with no task manager. Deleting a model unloads only that one; sessions already using it finish, since a loaded model is in memory.
 - **`--expose-gc`**: sherpa frees a stream only from a GC finalizer, so the worker collects after each session; without it memory grows about 7 MB per utterance.
 - **Live dictation comes first.** A whole-file transcription is fed a second at a time and yields between steps.
 - **Speech synthesis runs one request at a time**, cancellable between chunks, resampled to 24 kHz.

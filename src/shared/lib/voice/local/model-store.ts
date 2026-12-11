@@ -45,10 +45,29 @@ function markerPath(model: LocalVoiceModel): string {
 }
 
 /**
+ * What is installed, read once per turn of the event loop: one request asks
+ * several times (ready to dictate? to speak? which voices?), and nothing
+ * should be held longer than that. Install and delete forget it at once.
+ */
+let installedThisTurn: Map<string, boolean> | null = null
+
+/**
  * Synchronous on purpose: provider checks ("is a model there?") run inside
- * settings reads that are themselves synchronous. A stat of one small file.
+ * synchronous provider methods (the voices a provider offers). A read of one
+ * small file, once per model per turn.
  */
 export function isLocalModelInstalled(model: LocalVoiceModel): boolean {
+  if (!installedThisTurn) {
+    installedThisTurn = new Map()
+    setImmediate(() => { installedThisTurn = null })
+  }
+  const key = markerPath(model)
+  let installed = installedThisTurn.get(key)
+  if (installed === undefined) installedThisTurn.set(key, installed = hasMarker(model))
+  return installed
+}
+
+function hasMarker(model: LocalVoiceModel): boolean {
   try {
     const marker = installedMarkerSchema.parse(JSON.parse(fs.readFileSync(markerPath(model), 'utf8')))
     // A catalog that moved to a new archive treats the old install as absent.
@@ -61,11 +80,13 @@ export function isLocalModelInstalled(model: LocalVoiceModel): boolean {
 export async function markLocalModelInstalled(model: LocalVoiceModel): Promise<void> {
   const marker = installedMarkerSchema.parse({ id: model.id, sha256: model.archive.sha256, installedAt: new Date().toISOString() })
   await fs.promises.writeFile(markerPath(model), JSON.stringify(marker))
+  installedThisTurn = null
 }
 
 export async function deleteLocalModel(model: LocalVoiceModel): Promise<void> {
   // The marker goes first, so a delete cut short leaves an absent model, not a half one.
   await fs.promises.rm(markerPath(model), { force: true })
+  installedThisTurn = null
   await fs.promises.rm(modelInstallDir(model), { recursive: true, force: true })
 }
 
