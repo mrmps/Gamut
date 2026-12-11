@@ -49,9 +49,8 @@ export function gpuRuntimeStatus(): GpuRuntimeStatus {
  * missing; whether it actually works is for the probe (`worker-host.ts`).
  */
 export function gpuCandidate(): { env: Record<string, string>; probeModelDir: string } | null {
-  if (process.env.GAMUT_VOICE_GPU === '0') return null
-  const status = gpuRuntimeStatus()
-  if (!status.supported || !status.driver || !status.installed) return null
+  if (process.env.GAMUT_VOICE_GPU === '0' || !gpuRuntimeSupported() || !hasNvidiaDriver()) return null
+  if (!fs.existsSync(path.join(gpuRuntimeDir(), 'sherpa-onnx.node'))) return null
   const model = installedLocalModels('stt').find((entry) => fs.existsSync(path.join(modelFilesDir(entry), 'encoder.gpu.onnx')))
   if (!model) return null
   // The runtime's libraries carry RUNPATH $ORIGIN, so they find each other without LD_LIBRARY_PATH.

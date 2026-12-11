@@ -1,30 +1,33 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { fireEvent, screen } from '@testing-library/react'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@renderer/test/test-utils'
 import { LOCAL_VOICE_MODELS } from '@shared/lib/voice/local/catalog'
 import { LocalVoiceModels } from './local-voice-models'
 
-const updateSettings = vi.fn()
 const installed = new Set(['nemotron-en', 'nemotron-multilingual', 'pocket-tts'])
+const requests: Array<{ path: string; method: string }> = []
 
-vi.mock('@renderer/hooks/use-settings', () => ({
-  useUpdateSettings: () => ({ mutateAsync: updateSettings, isPending: false }),
-}))
 vi.mock('@renderer/lib/api', () => ({
-  apiFetch: vi.fn(async () => new Response(JSON.stringify({
-    supported: true,
-    models: LOCAL_VOICE_MODELS.map((model) => ({ ...model, installed: installed.has(model.id) })),
-    downloads: [],
-    selectedSttModel: 'nemotron-en',
-    runtime: null,
-    gpu: { supported: false, driver: false, installed: false },
-  }))),
+  apiFetch: vi.fn(async (path: string, init?: RequestInit) => {
+    requests.push({ path, method: init?.method ?? 'GET' })
+    if (init?.method) return new Response(JSON.stringify({}))
+    return new Response(JSON.stringify({
+      supported: true,
+      models: LOCAL_VOICE_MODELS.map((model) => ({ ...model, installed: installed.has(model.id) })),
+      downloads: [],
+      selectedSttModel: 'nemotron-en',
+      runtime: null,
+      gpu: { supported: false, driver: false, installed: false },
+    }))
+  }),
 }))
+
+const writes = () => requests.filter((request) => request.method !== 'GET')
 
 describe('LocalVoiceModels', () => {
   beforeEach(() => {
-    updateSettings.mockReset()
+    requests.length = 0
     installed.clear()
     for (const id of ['nemotron-en', 'nemotron-multilingual', 'pocket-tts']) installed.add(id)
   })
@@ -40,7 +43,7 @@ describe('LocalVoiceModels', () => {
     expect(screen.queryByRole('button', { name: 'Use for dictation' })).toBeNull()
 
     fireEvent.click(radios[1])
-    expect(updateSettings).toHaveBeenCalledWith({ voice: { localSttModel: 'nemotron-multilingual' } })
+    await waitFor(() => expect(writes()).toEqual([{ path: '/api/voice/local/models/nemotron-multilingual/dictation', method: 'PUT' }]))
   })
 
   it('cannot pick a model that is not downloaded', async () => {
@@ -52,13 +55,13 @@ describe('LocalVoiceModels', () => {
 
     fireEvent.click(notDownloaded)
     fireEvent.keyDown(notDownloaded, { key: ' ' })
-    expect(updateSettings).not.toHaveBeenCalled()
+    expect(writes()).toEqual([])
   })
 
   it('opening the licence link does not change the choice', async () => {
     renderWithProviders(<LocalVoiceModels />)
     await screen.findByRole('radiogroup', { name: 'Dictation model' })
     fireEvent.click(screen.getAllByRole('link', { name: /NVIDIA Open Model License/ })[1])
-    expect(updateSettings).not.toHaveBeenCalled()
+    expect(writes()).toEqual([])
   })
 })

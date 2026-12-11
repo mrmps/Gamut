@@ -64,7 +64,7 @@ async function loadAddon(): Promise<{ addon: Addon; path: string; provider: stri
   let gpuFallbackReason: string | undefined
   if (gpuAddon) {
     try {
-      return { addon: requireHere(gpuAddon) as Addon, path: gpuAddon, provider: process.env.GAMUT_VOICE_GPU_PROVIDER || 'cuda' }
+      return { addon: requireHere(gpuAddon) as Addon, path: gpuAddon, provider: 'cuda' }
     } catch (error) {
       gpuFallbackReason = error instanceof Error ? error.message.split('\n')[0] : String(error)
     }

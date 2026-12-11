@@ -1,9 +1,10 @@
 import { z } from 'zod'
 
 /**
- * The open speech models the Local voice provider can download. Nothing is
- * bundled: a model reaches the computer only when someone picks it in
- * Settings → Voice. Each entry pins the archive's address, size and SHA-256,
+ * The open speech models the Local voice provider can download, in the order
+ * settings lists them; the first downloaded speech-to-text model dictates
+ * until another is picked. Nothing is bundled: a model reaches the computer
+ * only when someone downloads it in Settings → Voice. Each entry pins the archive's address, size and SHA-256,
  * so a download that differs in any byte is refused.
  *
  * `family` says how the worker builds the model's sherpa-onnx config from the
@@ -15,10 +16,7 @@ const localVoiceModelSchema = z.object({
   family: z.enum(['nemotron-streaming', 'pocket', 'supertonic']),
   label: z.string(),
   description: z.string(),
-  /** BCP-47 primary tags the model handles; a multilingual model lists only the main ones. */
-  languages: z.array(z.string()).min(1),
-  multilingual: z.boolean(),
-  /** How the picker names its languages. */
+  /** How settings names the languages it handles. */
   languageSummary: z.string(),
   license: z.object({ name: z.string(), url: z.string().url(), notice: z.string().optional() }),
   archive: z.object({
@@ -29,10 +27,8 @@ const localVoiceModelSchema = z.object({
     folder: z.string(),
     format: z.literal('tar.bz2'),
   }),
-  /** Disk space once extracted, for the picker. */
+  /** Disk space once extracted, for settings. */
   installedBytes: z.number().int().positive(),
-  /** Sample rate of the audio a TTS model produces. */
-  sampleRate: z.number().int().positive().optional(),
   /** TTS voices: id → label. Pocket clones a reference clip; Supertonic picks a speaker. */
   voices: z.array(z.object({
     id: z.string().regex(/^[a-z0-9-]+$/),
@@ -43,7 +39,6 @@ const localVoiceModelSchema = z.object({
     /** Supertonic: the speaker id in voice.bin. */
     speakerId: z.number().int().nonnegative().optional(),
   })).optional(),
-  default: z.boolean().optional(),
 })
 export type LocalVoiceModel = z.infer<typeof localVoiceModelSchema>
 export type LocalVoiceModelKind = LocalVoiceModel['kind']
@@ -62,8 +57,6 @@ export const LOCAL_VOICE_MODELS: readonly LocalVoiceModel[] = z.array(localVoice
     family: 'nemotron-streaming',
     label: 'Nemotron Speech (English)',
     description: 'Streaming dictation, English only. Most accurate for English.',
-    languages: ['en'],
-    multilingual: false,
     languageSummary: 'English',
     license: NVIDIA_OPEN_MODEL_LICENSE,
     archive: {
@@ -74,7 +67,6 @@ export const LOCAL_VOICE_MODELS: readonly LocalVoiceModel[] = z.array(localVoice
       format: 'tar.bz2',
     },
     installedBytes: 640_000_000,
-    default: true,
   },
   {
     id: 'nemotron-multilingual',
@@ -82,8 +74,6 @@ export const LOCAL_VOICE_MODELS: readonly LocalVoiceModel[] = z.array(localVoice
     family: 'nemotron-streaming',
     label: 'Nemotron 3.5 (about 40 languages)',
     description: 'Streaming dictation in about 40 languages, with punctuation and capitals.',
-    languages: ['en', 'de', 'es', 'fr', 'it', 'pt', 'nl', 'pl', 'ru', 'uk', 'ja', 'ko', 'zh'],
-    multilingual: true,
     languageSummary: 'About 40 languages',
     license: NVIDIA_OPEN_MODEL_LICENSE,
     archive: {
@@ -101,8 +91,6 @@ export const LOCAL_VOICE_MODELS: readonly LocalVoiceModel[] = z.array(localVoice
     family: 'pocket',
     label: 'Pocket TTS',
     description: 'Starts speaking fastest, so replies in voice mode feel quick. English.',
-    languages: ['en'],
-    multilingual: false,
     languageSummary: 'English',
     license: {
       name: 'CC-BY-4.0',
@@ -117,22 +105,19 @@ export const LOCAL_VOICE_MODELS: readonly LocalVoiceModel[] = z.array(localVoice
       format: 'tar.bz2',
     },
     installedBytes: 223_000_000,
-    sampleRate: 24_000,
     voices: [
       { id: 'bria', label: 'Bria', description: 'Warm, even', referenceClip: 'test_wavs/bria.wav' },
       { id: 'loona', label: 'Loona', description: 'Bright, lively', referenceClip: 'test_wavs/loona.wav' },
     ],
-    default: true,
   },
   {
     id: 'supertonic-3',
     kind: 'tts',
     family: 'supertonic',
     label: 'Supertonic 3',
-    description: 'Sounds a little better, in 31 languages, but waits for each whole sentence before speaking.',
-    languages: ['en', 'de', 'es', 'fr', 'it', 'pt', 'ja', 'ko', 'zh'],
-    multilingual: true,
-    languageSummary: '31 languages',
+    // The model speaks 31 languages, but a reply reaches it with no language, so it reads English.
+    description: 'Sounds a little better, but waits for each whole sentence before speaking. English.',
+    languageSummary: 'English',
     license: {
       name: 'OpenRAIL-M',
       url: 'https://huggingface.co/Supertone/supertonic-3/blob/main/LICENSE',
@@ -146,7 +131,6 @@ export const LOCAL_VOICE_MODELS: readonly LocalVoiceModel[] = z.array(localVoice
       format: 'tar.bz2',
     },
     installedBytes: 140_000_000,
-    sampleRate: 44_100,
     voices: [
       { id: 'f1', label: 'F1', description: 'Female', speakerId: 0 },
       { id: 'f2', label: 'F2', description: 'Female', speakerId: 1 },

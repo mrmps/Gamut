@@ -17,6 +17,8 @@ const state = {
   platformConnected: false,
   openaiConfigured: true,
   userMusicSupported: true,
+  localOffered: false,
+  localInstalled: [] as string[],
 }
 const VOICES = [
   { id: 'aura-2-thalia-en', label: 'Thalia', description: 'Clear' },
@@ -74,6 +76,21 @@ vi.mock('@renderer/hooks/use-user-music', () => ({
 vi.mock('@renderer/hooks/use-platform-auth', () => ({
   usePlatformAuthStatus: () => ({ data: { connected: state.platformConnected } }),
 }))
+vi.mock('@renderer/lib/capabilities', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@renderer/lib/capabilities')>()),
+  offersLocalVoiceModels: () => state.localOffered,
+}))
+vi.mock('./local-voice-models', () => ({
+  useLocalModels: ({ enabled }: { enabled?: boolean } = {}) => ({
+    data: enabled ? {
+      models: [
+        { id: 'nemotron-en', kind: 'stt', label: 'Nemotron Speech (English)', installed: state.localInstalled.includes('nemotron-en') },
+        { id: 'pocket-tts', kind: 'tts', label: 'Pocket TTS', installed: state.localInstalled.includes('pocket-tts') },
+      ],
+    } : undefined,
+  }),
+  LocalVoiceModels: () => <div data-testid="local-voice-model-list" />,
+}))
 vi.mock('@renderer/components/ui/voice-input-button', () => ({
   VoiceInputButton: () => null,
   VoiceInputError: () => null,
@@ -90,6 +107,8 @@ describe('VoiceTab', () => {
     state.userVoice = undefined
     state.platformConnected = false
     state.openaiConfigured = true
+    state.localOffered = false
+    state.localInstalled = []
     updateSettings.mockReset()
     updateUserSettings.mockReset()
     useSettingsCalls.length = 0
@@ -324,5 +343,46 @@ describe('VoiceTab', () => {
     fireEvent.click(screen.getByRole('option', { name: /Luna/ }))
     expect(updateUserSettings).toHaveBeenCalledWith({ voice: { ttsVoice: 'aura-2-luna-en' } }, expect.anything())
     expect(updateSettings).not.toHaveBeenCalled()
+  })
+  it('offers Local only where the server can run speech models', () => {
+    state.routing = { stt: 'deepgram', tts: 'deepgram', conversation: 'chained' }
+    renderWithProviders(<VoiceTab />)
+    expect(screen.queryByRole('button', { name: 'Models' })).toBeNull()
+    fireEvent.click(screen.getByLabelText('Speech-to-text'))
+    expect(screen.getByRole('option', { name: /Local.*Not available on this server/ })).toHaveAttribute('aria-disabled', 'true')
+  })
+
+  it('makes Local available per role, once a model for that role is downloaded', () => {
+    state.localOffered = true
+    state.localInstalled = ['nemotron-en']
+    state.routing = { stt: 'local', tts: 'local', conversation: null }
+    renderWithProviders(<VoiceTab />)
+    expect(screen.getByText('Download a model')).toBeVisible()
+    fireEvent.click(screen.getByLabelText('Speech-to-text'))
+    expect(screen.getByRole('option', { name: /Local.*Nemotron/ })).not.toHaveAttribute('aria-disabled', 'true')
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    fireEvent.click(screen.getByLabelText('Text-to-speech'))
+    expect(screen.getByRole('option', { name: /Local.*Download a model/ })).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    fireEvent.click(screen.getByLabelText('Voice mode'))
+    expect(screen.getByRole('option', { name: /Chained.*Connect both/ })).toHaveAttribute('aria-disabled', 'true')
+  })
+
+  it('lists Local under connections, with its models open where it is in use', () => {
+    state.localOffered = true
+    state.localInstalled = ['nemotron-en', 'pocket-tts']
+    state.routing = { stt: 'deepgram', tts: 'deepgram', conversation: 'chained' }
+    const { unmount } = renderWithProviders(<VoiceTab />)
+    expect(screen.getByText('Downloaded: Nemotron Speech (English), Pocket TTS')).toBeVisible()
+    expect(screen.queryByTestId('local-voice-model-list')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Models' }))
+    expect(screen.getByTestId('local-voice-model-list')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Hide models' }))
+    expect(screen.queryByTestId('local-voice-model-list')).toBeNull()
+    unmount()
+
+    state.routing = { stt: 'deepgram', tts: 'local', conversation: 'chained' }
+    renderWithProviders(<VoiceTab />)
+    expect(screen.getByTestId('local-voice-model-list')).toBeVisible()
   })
 })

@@ -1,4 +1,3 @@
-import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
@@ -65,7 +64,7 @@ export function installVoiceWorkerLauncher(installed: VoiceWorkerLauncher): void
 const GPU_CHUNK_MS_MAX = 30
 const GPU_PROBE_TIMEOUT_MS = 90_000
 
-export interface GpuProbeResult { used: boolean; reason?: string; chunkMs?: number }
+interface GpuProbeResult { used: boolean; reason?: string; chunkMs?: number }
 
 /** Run the worker once in probe mode with the GPU runtime, in a process that may crash or hang. */
 async function probeGpu(candidate: NonNullable<ReturnType<typeof gpuCandidate>>): Promise<GpuProbeResult> {
@@ -110,10 +109,6 @@ function startGpuProbe(): void {
     gpuProbeResult = { ...result, env: candidate.env }
     console.log(result.used ? `[voice-worker] GPU probe passed: ${result.chunkMs?.toFixed(1)} ms per chunk; the next idle start uses the GPU` : `[voice-worker] GPU not used: ${result.reason}`)
   }), { name: 'voice-worker.gpu-probe' })
-}
-
-export function gpuProbeStatus(): GpuProbeResult | null {
-  return gpuProbeResult && { used: gpuProbeResult.used, reason: gpuProbeResult.reason, chunkMs: gpuProbeResult.chunkMs }
 }
 
 async function spawnWorker(extraEnv: Record<string, string>): Promise<WorkerProcess> {
@@ -253,7 +248,6 @@ class VoiceWorkerHost {
           if (message.ev === 'tts.audio') controller.enqueue(message.pcm)
           else if (message.ev === 'done') {
             this.listeners.delete(id)
-            if (message.stats) console.log(`[voice-worker] tts ${message.stats.audioMs}ms audio in ${message.stats.totalMs}ms, first chunk ${message.stats.firstChunkMs}ms`)
             controller.close()
           } else if (message.ev === 'error') {
             this.listeners.delete(id)
@@ -323,12 +317,3 @@ export interface SttHandle {
 }
 
 export const voiceWorker = new VoiceWorkerHost()
-
-/** Whether the built worker exists here; a build without it cannot offer the Local provider. */
-export function voiceWorkerAvailable(): boolean {
-  try {
-    return fs.existsSync(launcher.entry().file)
-  } catch {
-    return false
-  }
-}

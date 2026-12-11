@@ -67,6 +67,22 @@ async function fetchArchive(model: LocalVoiceModel, signal: AbortSignal): Promis
   let completed = 0
   let lastWrite = 0
   try {
+    await streamArchive()
+  } catch (error) {
+    // A partial archive is up to half a gigabyte: never leave one behind.
+    await fs.promises.rm(target, { force: true })
+    throw error
+  } finally {
+    clearTimeout(stallTimer)
+  }
+  await writeDownload({ model: model.id, state: 'running', phase: 'verifying', completedBytes: completed, totalBytes: model.archive.sizeBytes })
+  if (hash.digest('hex') !== model.archive.sha256) {
+    await fs.promises.rm(target, { force: true })
+    throw new Error('The downloaded file does not match the expected checksum')
+  }
+  return target
+
+  async function streamArchive(): Promise<void> {
     const response = await fetch(model.archive.url, { signal: AbortSignal.any([signal, stall.signal]), redirect: 'follow' })
     if (!response.ok || !response.body) throw new Error(`The download failed (${response.status})`)
     const out = fs.createWriteStream(target)
@@ -87,15 +103,7 @@ async function fetchArchive(model: LocalVoiceModel, signal: AbortSignal): Promis
     } finally {
       await new Promise<void>((resolve) => out.end(() => resolve()))
     }
-  } finally {
-    clearTimeout(stallTimer)
   }
-  await writeDownload({ model: model.id, state: 'running', phase: 'verifying', completedBytes: completed, totalBytes: model.archive.sizeBytes })
-  if (hash.digest('hex') !== model.archive.sha256) {
-    await fs.promises.rm(target, { force: true })
-    throw new Error('The downloaded file does not match the expected checksum')
-  }
-  return target
 }
 
 async function install(model: LocalVoiceModel, signal: AbortSignal): Promise<void> {

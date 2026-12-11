@@ -1,81 +1,59 @@
-# Local voice (SUP-1964 spike)
+# Local voice
 
-The **Local** voice provider runs open speech models on the machine that runs the API, with nothing sent to a vendor. Dictation, read-aloud and voice mode (the chained engine: speech-to-text, then the agent, then text-to-speech) all work with it. Nothing is bundled: an admin picks models in Settings → Voice and the app downloads them.
+The **Local** voice provider runs open speech models on the machine that serves the API, with nothing sent to a vendor and no API key. It can be the speech-to-text provider (dictation, transcription of WAV attachments), the text-to-speech provider (read-aloud), or both, and voice mode's chained engine composes whichever two are selected. Nothing is bundled: an admin downloads models in Settings → Voice.
 
-## How it fits the existing seams
+Code: `src/shared/lib/voice/local/`, plus the dictation socket (`src/main/local-voice-socket.ts`), the worker launcher for Electron (`src/main/voice-worker-launcher.ts`), the routes (`src/api/routes/voice-local.ts`) and the renderer's adapter and settings (`src/renderer/lib/voice/providers/local/`, `src/renderer/components/settings/local-voice-models.tsx`).
+
+## How it fits the voice seams
 
 | Seam | Local's part |
 | --- | --- |
-| `VOICE_PROVIDERS` / `getVoiceProvider()` | `local` → `LocalVoiceProvider` (`src/shared/lib/voice/local/local-provider.ts`). "Configured" means a speech-to-text model is downloaded; it needs no key, so `BaseVoiceProvider`'s key fields became optional. |
-| `SttProtocol` + renderer STT registry | Protocol `local` → `LocalSttAdapter` (`src/renderer/lib/voice/providers/local/`), a `WebSocketSttAdapter` on the app's own socket `/api/voice/local/stt` (`src/main/local-voice-socket.ts`). The token from `/api/voice/token` is one-time, one minute, in AppState. |
-| TTS | `getTtsSynthesis()`: the existing HTTP transport (`POST /api/voice/tts`, 24 kHz PCM streamed as it is generated). Nothing new in the renderer. A voice id names its model (`pocket-tts:bria`), so picking a voice picks the model. |
-| Voice mode | The provider reports the `chained` engine, so the existing chained conversation adapter drives it. |
-| Chat voice notes | `transcribeAudio`: WAV only for now (see open items). |
-| Settings UI | `VoiceProviderOption.managesModels` shows `LocalVoiceModels` (download, progress, cancel, delete, which model dictates) in place of the API-key field. |
-| Capability | Server capability `canRunVoiceModels`: every desktop build including the Mac App Store, and web deployments; not Cloudflare. The renderer asks `offersLocalVoiceModels()`. |
-| Lifecycle | `LocalVoiceService` registers the download `Task` and stops the worker at shutdown. |
+| Provider registry (`voice/index.ts`) | `local` → `LocalVoiceProvider`, in `STT_PROVIDERS` and `TTS_PROVIDERS` (not a Live provider). It has no key, so `BaseVoiceProvider`'s key fields are optional. |
+| Readiness | `isReadyFor(role, settings)`: a keyed provider is ready for every role once its key is set; Local is ready for speech-to-text once a speech-to-text model is downloaded, and for text-to-speech once a speech model is. `/api/voice/configured`, chat transcription and the personal-voice check ask it per role. |
+| Dictation | Protocol `local`. `/api/voice/token` mints a one-time, one-minute token (AppState) that names the dictation model; the renderer's `LocalSttAdapter` opens `/api/voice/local/stt?token=…` and streams 16 kHz int16 PCM; the socket answers with the same events the vendors' adapters produce. Under `/api`, so the cloud stream proxy forwards it for a remote workspace. |
+| Read-aloud | `getTtsSynthesis()`: the HTTP transport (`POST /api/voice/tts`, 24 kHz PCM streamed as it is generated). A voice id names its model (`pocket-tts:bria`), so picking a voice picks the model. |
+| Voice mode | Nothing of its own: the chained engine uses Local for whichever role it is selected for. |
+| Chat voice notes | `transcribe()`: WAV only. Any other format reads as no transcript, so the chat keeps the attachment, as with a provider that cannot transcribe files. |
+| Which model dictates | `voice.connections.local.sttModel`, set by `PUT /api/voice/local/models/:id/dictation`; the first downloaded speech-to-text model (catalog order) until one is picked. |
+| Settings | Connections → Local opens the model list (download with progress, cancel, delete, the dictation model). The selectors disable Local for a role until a model for it is downloaded. |
+| Capability | Server capability `canRunVoiceModels`: every desktop build, the Mac App Store build included (the models are data in its container and the native library ships signed in the bundle), and web deployments; not Cloudflare. The renderer asks `offersLocalVoiceModels()`. |
+| Clients older than `capabilities` | Shipped iOS and watch builds know only the vendors' protocols, so `/api/voice/configured` leaves a Local speech-to-text provider out of the legacy `configured` flag, and the flat `sttProvider` projection names only legacy providers. |
 
-### The worker
+## The worker
 
-The models run in `voice-worker.ts`, a process of its own, never the main process: sherpa-onnx decodes synchronously. The desktop app starts it as an Electron **utility process** (`src/main/voice-worker-launcher.ts`, installed by `src/main/index.ts`); the web server **forks** it. Shared code never imports Electron. It is started with `--expose-gc`, and collects after each session, because sherpa frees streams only from GC finalizers.
+The models run in `voice-worker.ts`, a process of its own, never the main process: sherpa-onnx decodes synchronously. The desktop app starts it as an Electron utility process (the launcher is installed by `src/main/index.ts`); the web server forks it with `serialization: 'advanced'`. Shared code never imports Electron. `worker-host.ts` is the host's end: it starts the worker on first use, fails every request in flight if it exits, and starts a new one on the next request.
 
-The worker also unpacks downloaded archives: bzip2 in JavaScript is CPU work (about 12 MB/s). A whole-file transcription is fed a second at a time and yields between steps, so live dictation is not held up.
+- **Two threads per model** (`GAMUT_VOICE_THREADS` to change), and models unused for 10 minutes are unloaded.
+- **`--expose-gc`**: sherpa frees a stream only from a GC finalizer, so the worker collects after each session; without it memory grows about 7 MB per utterance.
+- **Live dictation comes first.** A whole-file transcription is fed a second at a time and yields between steps.
+- **Speech synthesis runs one request at a time**, cancellable between chunks, resampled to 24 kHz.
+- **The worker unpacks downloaded archives** too: bzip2 in JavaScript is CPU work the host should not do.
 
-Things the spike found the hard way:
-- **Electron refuses N-API external buffers.** sherpa's `readWave` and TTS output use them unless told not to (`enableExternalBuffer: false`). Plain Node accepts them, so only Electron showed it: TTS returned an empty 200.
-- **The first word of a stream gets mangled** ("Hello there" heard as "There") unless the encoder has some silence first. New streams get 0.3 s of it.
+Things that are easy to get wrong:
+
+- **Electron refuses N-API external buffers** (V8's memory cage). sherpa's `readWave` and TTS output use them unless told not to: pass `enableExternalBuffer: false` (and `readWave(file, false)`). Plain Node accepts them, so only Electron fails, with an empty read-aloud response.
+- **Node's IPC hands bytes over at odd offsets** in pooled buffers; copy before viewing them as `Int16Array`.
+- **The streaming encoder mangles a first word** that starts on the very first frame ("Hello there" heard as "There"). Every new stream is primed with 0.3 s of silence, and 0.8 s is fed after the last audio so the final chunk decodes.
 - **ONNX Runtime refuses external weights outside the model folder**, symlinks included.
 
 ## Downloads
 
-`model-download.ts` follows the Ollama pull: a `Task` on `taskManager()`, progress in a strong AppState namespace, cancel. The archive is hashed while it streams and refused unless it matches the catalog's SHA-256 (taken from GitHub's asset digests). The worker unpacks it (plain files and folders only), and the `installed.json` marker is written last. Models live in `<dataDir>/voice-models/<id>/`.
+`model-download.ts` follows the Ollama pull: a `Task` on `taskManager()` (registered by `LocalVoiceService`), progress in a strong AppState namespace, cancel. The archive streams to `<dataDir>/voice-models/.downloads/`, hashed as it goes, with a size cap and a two-minute stall timeout, and is refused unless it matches the catalog's SHA-256. The worker unpacks it (plain files and folders only), and the `installed.json` marker is written last, so an interrupted install counts as absent. Models live in `<dataDir>/voice-models/<id>/`.
 
-The catalog (`catalog.ts`): Nemotron English and Nemotron 3.5 (about 40 languages) for speech-to-text; Pocket TTS (default) and Supertonic 3 for speech. Each entry lists its size, languages and licence, which the picker shows.
+The catalog (`catalog.ts`) pins each archive (sherpa-onnx's GitHub releases), its size and licence: Nemotron Speech (English) and Nemotron 3.5 (about 40 languages) for speech-to-text; Pocket TTS and Supertonic 3 for speech. Supertonic speaks 31 languages, but a reply reaches it with no language, so it reads English.
 
-## Opportunistic GPU (Linux x64 + NVIDIA)
+## GPU (Linux x64 with an NVIDIA driver)
 
-The npm package is CPU-only. sherpa-onnx's CUDA 13 build of the same version works with the npm addon placed beside its libraries. The GPU work was measured on the GPU box (3× RTX PRO 6000 Blackwell, Threadripper PRO 9965WX):
+The npm package runs on the CPU everywhere. On Linux x64, speech-to-text can use an NVIDIA GPU, when an operator installs what it needs; nothing downloads it yet.
 
-- **The int8 models we ship are slower on CUDA than on the CPU.** Their quantized ops have no CUDA kernels.
-- **An fp16 Nemotron encoder makes the GPU pay.** It is converted with depthwise convs rewritten as 2-D convs. It decodes a 560 ms chunk in about 9.5 ms, against 60–64 ms on the CPU with 2 threads: 52–59x realtime against about 8x.
-- **TTS is slower on the GPU** (it generates step by step with batch size 1), so speech always runs on the CPU.
-- **A missing or partial cuDNN can abort the process or hang a call forever.** CUDA itself missing, or no driver, falls back to the CPU cleanly.
+- **The int8 models in the catalog are slower on CUDA than on the CPU**: their quantized ops have no CUDA kernels. The GPU pays only with an fp16 encoder (depthwise convolutions rewritten as 2-D), which decodes a 560 ms chunk in about 10 ms against about 60 ms on two CPU threads.
+- **Speech synthesis is slower on the GPU** (step by step, batch size 1), so it always runs on the CPU.
+- **A missing or partial cuDNN can abort the process or hang a call for good.**
 
-So the app uses the GPU only when all of these hold:
-1. the NVIDIA driver is loaded;
-2. a GPU runtime sits in `<dataDir>/voice-runtime/cuda/`;
-3. the dictation model's folder has `encoder.gpu.onnx`;
-4. a throwaway probe process loads the model on CUDA, decodes 3 s within 90 s, and takes at most 30 ms per chunk.
+So the GPU is used only when all of these hold: the driver is loaded (`/proc/driver/nvidia/version`); sherpa-onnx's CUDA build of the same version, with its libraries, is in `<dataDir>/voice-runtime/cuda/` (its `sherpa-onnx.node` beside them); a downloaded speech-to-text model's folder has `encoder.gpu.onnx`; and a throwaway probe process loads that model on CUDA, decodes three seconds within 90 s, and takes at most 30 ms per chunk. The probe runs beside a CPU worker, so nobody waits on it; once it passes, the next request that finds the worker idle replaces it with a GPU one. `GAMUT_VOICE_GPU=0` turns this off.
 
-The probe runs beside a CPU worker, so nobody waits on it. Once it passes, the next request that finds the worker idle swaps it for a GPU one.
+## Limits
 
-What the spike did not build:
-- **Downloading the GPU runtime.** It is about 1.1 GB compressed (ORT CUDA, cuBLAS, cuDNN), plus 1.1 GB for the fp16 encoder.
-- **Producing the fp16 encoder.** The conversion scripts are in the GPU experiment's notes (`dw2d.py`, `tofp16.py`).
-
-On the box, both were put in place by hand.
-
-## Verified
-
-| Where | What ran | Result |
-| --- | --- | --- |
-| macOS dev Electron (M5 Max) | Download and install of Nemotron EN + Pocket through Settings; dictation (fake mic); read-aloud preview; **voice mode with an agent** ("What is the capital of France" → agent → spoken "The capital of France is Paris.") | STT about 9x realtime; TTS first audio 270 ms warm (680 ms cold, including the model load) |
-| macOS, Mac App Store config, sandboxed | `mas-dev` target of `electron-builder.mas.cjs`: own bundle id, no URL scheme, ad-hoc signed with the App Sandbox entitlements (the local identity is not in the Store profile) | Models download into the container; the native library loads in the sandboxed utility process; dictation through the UI and the socket; TTS 155 ms warm |
-| Linux web server (`node dist/web/server.mjs`), CPU | Downloads; dictation socket; TTS; the web UI in Chromium over an SSH tunnel | TTS first audio 460–530 ms warm |
-| Linux web server, GPU | Probe passed (9.4 ms per chunk); the worker swapped to CUDA (2.7 GB of GPU memory); same transcripts; the UI reports the GPU | |
-| Linux Electron (`electron .` on Xvfb, Ubuntu 24.04) | Downloads through Settings (51 s for both models); dictation through the UI; the GPU probe in a utility process (13 ms per chunk), then a swap to CUDA | Transcripts identical on the CPU and the GPU |
-
-Not verified:
-- a real microphone (all runs used Chromium's fake capture device);
-- Windows (x64 and ARM);
-- voice mode in the sandboxed build (that build had no bundled VM, so no agent).
-
-The App Sandbox needs two signing details that the Store build already has: a team-prefixed app group in the app's own entitlements (Electron's Mach port rendezvous), and helpers with only `app-sandbox` + `inherit`.
-
-## Open items
-
-- Where models download from (sherpa's GitHub releases today), and how an air-gapped install gets them. Re-packing as `.tar.zst` would also make unpacking several times faster than bzip2.
-- Compressed voice notes: the host has no decoder, so local transcription takes WAV only.
-- The issue's other steps: the dashboard `SpeechRecognition` adapter, the agents' audio endpoint, and a CI job that runs the real models.
-- The runtime line in Settings shows the worker as it was when the page loaded; it does not update after a swap to the GPU.
-- A real-model test in CI. The unit tests here cover the adapter, the catalog, WAV decoding, capabilities and registries.
+- Compressed voice notes are not transcribed (no decoder ships with the app).
+- Models download from sherpa-onnx's GitHub releases; an air-gapped install has no other source yet.
+- The runtime line in Settings shows the worker as it was when the list was last loaded.
