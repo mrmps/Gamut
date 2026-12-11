@@ -20,7 +20,8 @@ export class LocalSttAdapter extends WebSocketSttAdapter {
     const protocol = baseUrl.startsWith('https') || window.location.protocol === 'https:' ? 'wss' : 'ws'
     const host = baseUrl ? baseUrl.replace(/^https?:\/\//, '') : window.location.host
     const query = new URLSearchParams({ token, ...(this.language ? { language: this.language } : {}) })
-    const ws = new WebSocket(`${protocol}://${host}/api/voice/local/stt?${query}`)
+    const url = `${protocol}://${host}/api/voice/local/stt?${query}`
+    const ws = new WebSocket(url)
     ws.binaryType = 'arraybuffer'
     return ws
   }

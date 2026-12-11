@@ -104,7 +104,7 @@ const PINNED_CALL_SITES: Record<string, string> = {
     'derives the origin even though the host does. The `window.location.host` ' +
     'fallback is correct — getApiBaseUrl() is empty in web mode, where ' +
     'same-origin is the right answer. Re-read this if the API origin ever moves.',
-  'lib/voice/providers/local/transcription.ts::LocalSttAdapter.createSocket::WebSocket(`${protocol}://${host}/api/voice/local/stt?${query}`)':
+  'lib/voice/providers/local/transcription.ts::LocalSttAdapter.createSocket::WebSocket(url)':
     'this API, not a vendor: the Local provider\'s dictation socket. Splits getApiBaseUrl() into a ' +
     "literal 'ws'/'wss' scheme and a host exactly as use-browser-stream.ts does, with the same " +
     '`window.location.host` fallback for web mode. Authenticated by the one-time token in the query, ' +
