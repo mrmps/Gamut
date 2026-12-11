@@ -4,14 +4,14 @@ import { apiFetch } from '@renderer/lib/api'
 import { Button } from '@renderer/components/ui/button'
 import { Label } from '@renderer/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@renderer/components/ui/select'
-import type { TavusCatalog, TavusConnection } from '@shared/lib/voice/tavus-types'
+import type { TavusCatalog, TavusConnection, TavusSelection } from '@shared/lib/voice/tavus-types'
 
 const endpoint = '/api/settings/voice/tavus'
 
 export function TavusSettings({ connection }: { connection?: TavusConnection }) {
   const client = useQueryClient()
-  const [faceId, setFaceId] = useState(connection?.faceId ?? '')
-  const [voiceId, setVoiceId] = useState(connection?.voiceId ?? '')
+  const [draft, setDraft] = useState<TavusSelection>()
+  const { faceId = '', voiceId } = draft ?? connection ?? {}
   const catalog = useQuery({
     queryKey: ['settings', 'voice', 'tavus'],
     queryFn: async (): Promise<TavusCatalog> => {
@@ -22,18 +22,21 @@ export function TavusSettings({ connection }: { connection?: TavusConnection }) 
     },
     retry: false,
   })
-  const setup = useMutation({
+  const save = useMutation({
     mutationFn: async () => {
       const response = await apiFetch(endpoint, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ faceId, voiceId: voiceId || undefined }),
+        body: JSON.stringify({ faceId, voiceId }),
       })
-      if (!response.ok) throw new Error((await response.json()).error || 'Could not connect Tavus.')
+      if (!response.ok) throw new Error((await response.json()).error || 'Could not save Tavus settings.')
     },
-    onSuccess: () => Promise.all([
-      client.invalidateQueries({ queryKey: ['settings'] }),
-      client.invalidateQueries({ queryKey: ['voice-configured'] }),
-    ]),
+    onSuccess: async () => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ['settings'], exact: true }),
+        client.invalidateQueries({ queryKey: ['voice-configured'] }),
+      ])
+      setDraft(undefined)
+    },
   })
 
   if (catalog.isPending) return <p className="text-xs text-muted-foreground">Loading Tavus avatars…</p>
@@ -44,13 +47,13 @@ export function TavusSettings({ connection }: { connection?: TavusConnection }) 
     </div>
   )
   const { faces, voices } = catalog.data
-  const changed = connection?.faceId !== faceId || (connection.voiceId ?? '') !== voiceId
+  const changed = faceId !== connection?.faceId || voiceId !== connection?.voiceId
   return (
     <div className="mt-3 space-y-3">
       <div className="grid grid-cols-2 gap-3">
         <div className="min-w-0 space-y-2">
           <Label htmlFor="tavus-avatar">Avatar</Label>
-          <Select value={faceId} onValueChange={setFaceId} disabled={setup.isPending}>
+          <Select value={faceId} onValueChange={faceId => setDraft({ faceId, voiceId })} disabled={save.isPending}>
             <SelectTrigger id="tavus-avatar" className="w-full"><SelectValue placeholder="Choose avatar" /></SelectTrigger>
             <SelectContent>
               {faces.map(face => <SelectItem key={face.id} value={face.id}>{face.name}</SelectItem>)}
@@ -59,7 +62,7 @@ export function TavusSettings({ connection }: { connection?: TavusConnection }) 
         </div>
         <div className="min-w-0 space-y-2">
           <Label htmlFor="tavus-voice">Voice</Label>
-          <Select value={voiceId || 'default'} onValueChange={id => setVoiceId(id === 'default' ? '' : id)} disabled={setup.isPending}>
+          <Select value={voiceId || 'default'} onValueChange={id => setDraft({ faceId, voiceId: id === 'default' ? undefined : id })} disabled={save.isPending}>
             <SelectTrigger id="tavus-voice" className="w-full"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="default">Avatar default</SelectItem>
@@ -68,15 +71,14 @@ export function TavusSettings({ connection }: { connection?: TavusConnection }) 
           </Select>
         </div>
       </div>
-      <p className="text-xs text-muted-foreground">
-        {!faces.length ? 'No avatars are ready in your Tavus account.' : !changed
-          ? 'Connected. Select Tavus under Voice mode to use this avatar.'
-          : 'Gamut will create a PAL and an agent tool in your Tavus account.' + (connection ? ' Your previous PAL will remain in Tavus.' : '')}
-      </p>
-      {changed && <Button size="sm" disabled={!faceId || setup.isPending} onClick={() => setup.mutate()}>
-        {setup.isPending ? 'Connecting…' : 'Create PAL & connect'}
-      </Button>}
-      {setup.error && <p role="alert" className="text-xs text-destructive">{setup.error.message}</p>}
+      {!faces.length && <p className="text-xs text-muted-foreground">No avatars are ready in your Tavus account.</p>}
+      <div className="flex items-center gap-2">
+        <Button size="sm" disabled={!faceId || !changed || save.isPending} onClick={() => save.mutate()}>
+          {save.isPending ? 'Saving…' : 'Save'}
+        </Button>
+        {save.isSuccess && !changed && <span role="status" className="text-xs text-muted-foreground">Saved</span>}
+      </div>
+      {save.error && changed && <p role="alert" className="text-xs text-destructive">{save.error.message}</p>}
     </div>
   )
 }

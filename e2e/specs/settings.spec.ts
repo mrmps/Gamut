@@ -327,7 +327,8 @@ test.describe('Settings persistence', () => {
 
   test('Voice tab: Tavus requires a key and an avatar, and only appears for voice mode', async ({ page }) => {
     let hasKey = false
-    let connected = false
+    let saved: { faceId: string; voiceId?: string } | undefined
+    let catalogReads = 0
     await page.route(/\/api\/settings(\?.*)?$/, async route => {
       if (route.request().method() === 'PUT') {
         expect(route.request().postDataJSON()).toMatchObject({ apiKeys: { tavusApiKey: 'test-key' } })
@@ -336,16 +337,17 @@ test.describe('Settings persistence', () => {
       const response = await page.request.get(route.request().url())
       const data = await response.json()
       data.apiKeyStatus.tavus = { isConfigured: hasKey, source: hasKey ? 'settings' : 'none' }
-      if (connected) data.voice.connections = { tavus: { palId: 'p1', faceId: 'r1', voiceId: 'v1' } }
+      if (saved) data.voice.connections = { tavus: { palId: 'p1', ...saved } }
       await route.fulfill({ json: data })
     })
     await page.route('**/api/settings/validate-stt-key', route => route.fulfill({ json: { valid: true } }))
     await page.route('**/api/settings/voice/tavus', route => {
       if (route.request().method() === 'POST') {
-        expect(route.request().postDataJSON()).toEqual({ faceId: 'r1', voiceId: 'v1' })
-        connected = true
+        saved = route.request().postDataJSON()
+        return route.fulfill({ json: { palId: 'p1', ...saved } })
       }
-      return route.fulfill({ json: { faces: [{ id: 'r1', name: 'Ada' }], voices: [{ id: 'v1', name: 'Ivy' }] } })
+      catalogReads++
+      return route.fulfill({ json: { faces: [{ id: 'r1', name: 'Ada' }, { id: 'r2', name: 'Mateo' }], voices: [{ id: 'v1', name: 'Ivy' }] } })
     })
     await appPage.reload()
     await openSettings(page)
@@ -368,10 +370,25 @@ test.describe('Settings persistence', () => {
     await expect(tavus).toBeDisabled()
     await expect(tavus).toContainText('Set up an avatar')
     await page.keyboard.press('Escape')
+    const save = page.getByRole('button', { name: 'Save', exact: true })
+    await expect(save).toBeDisabled()
+    await expect(page.getByText(/\bPAL\b/)).toHaveCount(0)
     await pickSelectOption(page, 'tavus-avatar', 'Ada')
     await pickSelectOption(page, 'tavus-voice', 'Ivy')
-    await page.getByRole('button', { name: 'Create PAL & connect' }).click()
-    await expect(page.getByText('Connected. Select Tavus', { exact: false })).toBeVisible()
+    await save.click()
+    await expect(save).toBeDisabled()
+    expect(saved).toEqual({ faceId: 'r1', voiceId: 'v1' })
+    const readsBeforeEdit = catalogReads
+    await pickSelectOption(page, 'tavus-avatar', 'Mateo')
+    await save.click()
+    await expect(save).toBeDisabled()
+    expect(saved).toEqual({ faceId: 'r2', voiceId: 'v1' })
+    expect(catalogReads).toBe(readsBeforeEdit)
+    await pickSelectOption(page, 'tavus-voice', 'Avatar default')
+    await save.click()
+    await expect(save).toBeDisabled()
+    expect(saved).toEqual({ faceId: 'r2' })
+    await expect(page.locator('#tavus-avatar')).toHaveText('Mateo')
     await mode.click()
     await expect(tavus).toBeEnabled()
   })

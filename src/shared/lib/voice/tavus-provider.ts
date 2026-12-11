@@ -3,7 +3,7 @@ import type { AppSettings } from '../config/settings'
 import { BaseVoiceProvider } from './voice-provider'
 import { VoiceProviderError } from './provider-error'
 import type { LiveAgentContext, LiveConversationProvider, LiveSessionAnswer, LiveSessionCredentials, VoiceHistory } from './live-types'
-import { tavusId, type TavusCatalog, type TavusSelection } from './tavus-types'
+import { tavusId, type TavusCatalog, type TavusConnection, type TavusSelection } from './tavus-types'
 
 const toolName = (palId: string) => `gamut_agent_${palId}`
 const roomSchema = z.object({
@@ -16,6 +16,11 @@ const facesSchema = z.object({ data: z.array(z.object({
 const voicesSchema = z.object({ data: z.array(z.object({
   voice_id: tavusId, voice_name: z.string().nullish(), status: z.string(),
 })) })
+
+const palSchema = z.object({
+  pal_id: tavusId,
+  layers: z.object({ tts: z.object({ voice_id: tavusId.nullish() }).nullish() }).nullish(),
+})
 
 // Never relay upstream bodies or fetch errors. They can include credentials or private room links.
 async function request(key: string, path: string, method = 'GET', body?: unknown, closing = false): Promise<unknown> {
@@ -30,6 +35,7 @@ async function request(key: string, path: string, method = 'GET', body?: unknown
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => {})
+    if (method === 'PATCH' && response.status === 304) return
     if (closing && (response.status === 404 || response.status === 410)) return
     throw new VoiceProviderError(response.status === 401 || response.status === 403
       ? 'Check your Tavus API key and account permissions.'
@@ -68,8 +74,34 @@ export class TavusVoiceProvider extends BaseVoiceProvider implements LiveConvers
     }
   }
 
-  // Only explicit admin setup provisions resources. Never modify an existing PAL.
-  async provision(key: string, selection: TavusSelection) {
+  // A face is supplied per conversation. Only an explicit voice override lives
+  // on the connection's dedicated PAL. Reuse the same PAL and tool across edits.
+  async prepareConnection(key: string, selection: TavusSelection, previous?: TavusConnection) {
+    if (!previous) return this.provision(key, selection)
+    const connection = { ...selection, palId: previous.palId }
+    if (selection.voiceId === previous.voiceId) return { connection }
+
+    // The TTS layer can be absent on a connection using its avatar's voice.
+    // Patch just the override, preserving any other TTS settings.
+    const path = '/pals/' + previous.palId
+    const pal = palSchema.parse(await request(key, path))
+    if (pal.pal_id !== previous.palId) throw new VoiceProviderError('Tavus returned a different connection.')
+    const before = pal.layers?.tts?.voice_id ?? undefined
+    if (before === selection.voiceId) return { connection }
+    const voicePath = '/layers/tts/voice_id'
+    const change = selection.voiceId === undefined ? { op: 'remove', path: voicePath }
+      : !pal.layers ? { op: 'add', path: '/layers', value: { tts: { voice_id: selection.voiceId } } }
+      : !pal.layers.tts ? { op: 'add', path: '/layers/tts', value: { voice_id: selection.voiceId } }
+      : { op: 'add', path: voicePath, value: selection.voiceId }
+    await request(key, path, 'PATCH', [change])
+    const rollback = async () => {
+      const undo = before ? { op: 'add', path: voicePath, value: before } : { op: 'remove', path: voicePath }
+      await request(key, path, 'PATCH', [undo])
+    }
+    return { connection, rollback }
+  }
+
+  private async provision(key: string, selection: TavusSelection) {
     const { pal_id: palId } = z.object({ pal_id: tavusId }).parse(await request(key, '/pals', 'POST', {
       pal_name: 'Gamut', default_face_id: selection.faceId, pipeline_mode: 'full',
       ...(selection.voiceId && { layers: { tts: { voice_id: selection.voiceId } } }),
@@ -89,7 +121,7 @@ export class TavusVoiceProvider extends BaseVoiceProvider implements LiveConvers
       })
       toolId = z.object({ tool_id: tavusId }).parse(tool).tool_id
       await request(key, `/pals/${palId}/tools`, 'POST', { tool_ids: [toolId] })
-      return { connection: { ...selection, palId }, discard }
+      return { connection: { ...selection, palId }, rollback: discard }
     } catch (error) {
       await discard()
       throw error
@@ -107,6 +139,7 @@ export class TavusVoiceProvider extends BaseVoiceProvider implements LiveConvers
     ].filter(Boolean).join('\n')
     const result = await request(key, '/conversations', 'POST', {
       pal_id: connection.palId, face_id: connection.faceId, require_auth: true, max_participants: 2,
+      // Omit participant_tags and memory_stores. Gamut supplies fresh context for each call.
       conversational_context: context,
       properties: { max_call_duration: 3600, participant_left_timeout: 10, participant_absent_timeout: 60, enable_recording: false },
     })

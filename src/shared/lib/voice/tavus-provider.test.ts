@@ -34,7 +34,7 @@ describe('Tavus', () => {
       .mockResolvedValueOnce(Response.json({ tool_id: 't2' }))
       .mockResolvedValueOnce(new Response('private error', { status: 403 }))
       .mockResolvedValue(new Response(null, { status: 204 }))
-    await expect(provider.provision('key', { faceId: 'r1' })).rejects.toThrow('Check your Tavus API key and account permissions.')
+    await expect(provider.prepareConnection('key', { faceId: 'r1' })).rejects.toThrow('Check your Tavus API key and account permissions.')
     expect(api.mock.calls.slice(-2).map(([url, init]) => [url, init?.method])).toEqual([
       ['https://tavusapi.com/v2/pals/p2', 'DELETE'], ['https://tavusapi.com/v2/tools/t2', 'DELETE'],
     ])
@@ -56,7 +56,7 @@ describe('Tavus', () => {
       properties: { enable_recording: false, max_call_duration: 3600, participant_left_timeout: 10 },
       conversational_context: expect.stringContaining('recent words'),
     })
-    expect(init?.body).not.toContain('private instructions')
+    expect(init?.body).not.toMatch(/private instructions|participant_tags|memory_stores/)
   })
 
   it.each([

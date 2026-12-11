@@ -129,6 +129,47 @@ describe('voice routes answer under both prefixes', () => {
     expect((await status()).capabilities.videoConversation).toBeUndefined()
   })
 
+  it('keeps avatar changes local and updates the same Tavus voice in place', async () => {
+    await mutateSettings(s => {
+      s.apiKeys = { tavusApiKey: 'private-key' }
+      s.voice = { connections: { tavus: { palId: 'p1', faceId: 'r1' } } }
+    })
+    const save = (voiceId?: string) => app.request('/api/settings/voice/tavus', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ faceId: 'r2', voiceId, palId: 'untrusted' }),
+    })
+    const api = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected request'))
+    const local = { faceId: 'r2', palId: 'p1' }
+    expect(await (await save()).json()).toEqual(local)
+    expect(api).not.toHaveBeenCalled()
+    const start = Promise.withResolvers<Response>()
+    api.mockReturnValueOnce(start.promise).mockResolvedValueOnce(Response.json({ pal_id: 'p1' }))
+    const firstVoice = save('v1')
+    await vi.waitFor(() => expect(api).toHaveBeenCalledTimes(1))
+    expect((await save('v2')).status).toBe(409)
+    start.resolve(Response.json({ pal_id: 'p1', layers: {} }))
+    expect(await (await firstVoice).json()).toEqual({ ...local, voiceId: 'v1' })
+    api.mockResolvedValueOnce(Response.json({ pal_id: 'p1', layers: { tts: { voice_id: 'v1' } } }))
+      .mockResolvedValueOnce(Response.json({ pal_id: 'p1' }))
+      .mockResolvedValueOnce(Response.json({ pal_id: 'p1', layers: { tts: { voice_id: 'v2' } } }))
+      .mockResolvedValueOnce(Response.json({ pal_id: 'p1' }))
+    expect(await (await save('v2')).json()).toEqual({ ...local, voiceId: 'v2' })
+    expect(await (await save()).json()).toEqual(local)
+    expect(api.mock.calls.every(([url]) => url === 'https://tavusapi.com/v2/pals/p1')).toBe(true)
+    expect(api.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'PATCH', 'GET', 'PATCH', 'GET', 'PATCH'])
+    expect(api.mock.calls.filter(([, init]) => init?.method === 'PATCH').map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+      [{ op: 'add', path: '/layers/tts', value: { voice_id: 'v1' } }],
+      [{ op: 'add', path: '/layers/tts/voice_id', value: 'v2' }],
+      [{ op: 'remove', path: '/layers/tts/voice_id' }],
+    ])
+    // A rejected voice edit must leave the saved selection and tool in place.
+    api.mockResolvedValueOnce(Response.json({ pal_id: 'p1', layers: { tts: {} } }))
+      .mockResolvedValueOnce(new Response('private error', { status: 409 }))
+    expect((await save('v3')).status).toBe(502)
+    expect(await (await save()).json()).toEqual(local)
+    expect(api).toHaveBeenCalledTimes(8)
+  })
+
   it('allows a Live-only call without advertising dictation to the watch', async () => {
     await mutateSettings(s => {
       s.apiKeys = { openaiApiKey: 'oa' }

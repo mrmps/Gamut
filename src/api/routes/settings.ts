@@ -1,5 +1,6 @@
 import { captureException } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
+import { defineLease } from '@shared/lib/app-state'
 import { resolveSelection } from '@shared/lib/llm-provider/connection-schema'
 import { AUTO_MODEL, defaultSelectionForClients } from '@shared/lib/llm-provider/auto-model'
 import { mergeCatalog } from '@shared/lib/llm-provider/catalog-merge'
@@ -23,6 +24,7 @@ import { logAuditEvent } from '@shared/lib/services/audit-log-service'
 import { buildSettingsAuditDetails } from '@shared/lib/services/settings-audit'
 import {
   getSettings,
+  loadSettingsStrict,
   updateSettings,
   mutateSettings,
   browserbaseApiKeyStatusFrom,
@@ -952,35 +954,47 @@ settings.get('/voice/tavus', async (c) => {
   }
 })
 
+// Serialize saves across hosts so concurrent admins cannot create two tools
+// or apply voice changes to the shared connection in the wrong order.
+const tavusSaves = defineLease({ name: 'claim:tavus-connection', ttlMs: 60_000 })
 settings.post('/voice/tavus', async (c) => {
   const selection = tavusSelectionSchema.safeParse(await c.req.json().catch(() => null))
   if (!selection.success) return c.json({ error: 'Choose a Tavus avatar and voice.' }, 400)
-  const provider = getVoiceProvider('tavus')
-  const current = await getSettings()
-  const key = provider.effectiveApiKeyFrom(current)
-  if (!key) return c.json({ error: 'Add a Tavus API key first.' }, 400)
-  const previous = current.voice?.connections?.tavus
-  if (previous?.faceId === selection.data.faceId && previous.voiceId === selection.data.voiceId) return c.json(previous)
+  const lease = await tavusSaves.acquire(tavusSaves.key('global'))
+  if (!lease) return c.json({ error: 'Tavus settings are being saved. Try again shortly.' }, 409)
   try {
-    const { connection, discard } = await provider.provision(key, selection.data)
-    // Provision once, outside the retryable settings write. A concurrent change wins.
-    const result = await updateSettings(draft => {
-      if (provider.effectiveApiKeyFrom(draft) !== key || draft.voice?.connections?.tavus?.palId !== previous?.palId) return false
-      draft.voice ??= {}
-      draft.voice.connections ??= {}
-      draft.voice.connections.tavus = connection
-    }).catch(async error => { await discard(); throw error })
-    if (!result.written) {
-      await discard()
-      return c.json({ error: 'The Tavus connection changed. Reload settings and try again.' }, 409)
-    }
-    await logAuditEvent({
-      userId: getCurrentUserId(c), object: 'settings', objectId: 'global', action: 'updated',
-      details: buildSettingsAuditDetails(result.before, result.after),
+    return await tavusSaves.hold(lease, async holding => {
+      const provider = getVoiceProvider('tavus')
+      const current = await loadSettingsStrict()
+      const key = provider.effectiveApiKeyFrom(current)
+      if (!key) return c.json({ error: 'Add a Tavus API key first.' }, 400)
+      const previous = current.voice?.connections?.tavus
+      if (previous?.faceId === selection.data.faceId && previous.voiceId === selection.data.voiceId) return c.json(previous)
+
+      // First setup makes up to three 15s requests, outside the retryable write.
+      await holding.confirm({ minRemainingMs: 45_000 })
+      const { connection, rollback } = await provider.prepareConnection(key, selection.data, previous)
+      await holding.confirm({ minRemainingMs: 5_000 })
+      const result = await updateSettings(draft => {
+        const saved = draft.voice?.connections?.tavus
+        if (provider.effectiveApiKeyFrom(draft) !== key || saved?.palId !== previous?.palId
+          || saved?.voiceId !== previous?.voiceId || saved?.faceId !== previous?.faceId) return false
+        draft.voice ??= {}
+        draft.voice.connections ??= {}
+        draft.voice.connections.tavus = connection
+      }).catch(async error => { await rollback?.(); throw error })
+      if (!result.written) {
+        await rollback?.()
+        return c.json({ error: 'The Tavus connection changed. Reload settings and try again.' }, 409)
+      }
+      await logAuditEvent({
+        userId: getCurrentUserId(c), object: 'settings', objectId: 'global', action: 'updated',
+        details: buildSettingsAuditDetails(result.before, result.after),
+      })
+      return c.json(connection)
     })
-    return c.json(connection)
   } catch (error) {
-    return c.json({ error: error instanceof VoiceProviderError ? error.message : 'Failed to connect the Tavus PAL.' }, 502)
+    return c.json({ error: error instanceof VoiceProviderError ? error.message : 'Could not save Tavus settings.' }, 502)
   }
 })
 

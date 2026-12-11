@@ -612,7 +612,7 @@ export function VoiceTab() {
                 <div className="py-3 px-4" key={provider}>
                   <VoiceApiKeyInput provider={provider} disabled={isLoading} />
                   {provider === 'tavus' && settings?.apiKeyStatus?.tavus?.isConfigured && (
-                    <TavusSettings key={tavus?.palId} connection={tavus} />
+                    <TavusSettings connection={tavus} />
                   )}
                 </div>
               ))}
