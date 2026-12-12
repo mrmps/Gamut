@@ -46,6 +46,8 @@ interface ProviderApiKeyInputProps {
   /** 'rows' puts label + help text left, input right (settings card rows).
       'stacked' (default) keeps label-above-input for narrow containers. */
   layout?: 'stacked' | 'rows'
+  /** Called once a key is saved or removed, for anything holding the old one. */
+  onKeyChange?: () => void
 }
 
 export function ProviderApiKeyInput({
@@ -66,6 +68,7 @@ export function ProviderApiKeyInput({
   validateButtonLabel = 'Save',
   disabled = false,
   layout = 'stacked',
+  onKeyChange,
 }: ProviderApiKeyInputProps) {
   const { data: settings } = useSettings()
   const updateSettings = useUpdateSettings()
@@ -100,6 +103,7 @@ export function ProviderApiKeyInput({
         await updateSettings.mutateAsync({
           apiKeys: { [apiKeySettingsField]: apiKeyInput.trim() },
         })
+        onKeyChange?.()
         setApiKeyInput('')
       }
     } catch {
@@ -115,6 +119,7 @@ export function ProviderApiKeyInput({
       await updateSettings.mutateAsync({
         apiKeys: { [apiKeySettingsField]: '' },
       })
+      onKeyChange?.()
       setValidationResult(null)
       setShowRemoveDialog(false)
     } catch (error) {

@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { fireEvent, renderHook, screen, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import type { ReactNode } from 'react'
 import { renderWithProviders } from '@renderer/test/test-utils'
 import { LOCAL_VOICE_MODELS } from '@shared/lib/voice/local/catalog'
-import { LocalVoiceModels } from './local-voice-models'
+import { LocalVoiceModels, useRefreshVoiceOnInstall, type LocalModelsStatus } from './local-voice-models'
 
 const installed = new Set(['nemotron-en', 'nemotron-multilingual', 'pocket-tts'])
 const requests: Array<{ path: string; method: string }> = []
@@ -71,5 +73,19 @@ describe('LocalVoiceModels', () => {
     fireEvent.click(screen.getAllByRole('button', { name: /Delete Nemotron Speech/ })[0])
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not remove the folder.')
     expect(writes()).toEqual([{ path: '/api/voice/local/models/nemotron-en', method: 'DELETE' }])
+  })
+
+  it('an install that lands refreshes what voice can do, but loading the list does not', () => {
+    const client = new QueryClient()
+    const invalidate = vi.spyOn(client, 'invalidateQueries').mockResolvedValue()
+    const status = (ids: string[]) => ({ models: LOCAL_VOICE_MODELS.map((model) => ({ ...model, installed: ids.includes(model.id) })) }) as LocalModelsStatus
+    const { rerender } = renderHook(({ value }: { value?: LocalModelsStatus }) => useRefreshVoiceOnInstall(value), {
+      initialProps: { value: undefined as LocalModelsStatus | undefined },
+      wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+    })
+    rerender({ value: status(['pocket-tts']) })
+    expect(invalidate).not.toHaveBeenCalled()
+    rerender({ value: status(['pocket-tts', 'nemotron-en']) })
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['voice-configured'] })
   })
 })

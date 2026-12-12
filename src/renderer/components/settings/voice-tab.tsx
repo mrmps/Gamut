@@ -1,4 +1,4 @@
-import { VOICE_PROVIDER_OPTIONS, PROVIDER_CONFIG, isApiKeyProvider, getConversationNotice, type ApiKeyProvider } from '@renderer/lib/voice/registry/catalog'
+import { VOICE_PROVIDER_OPTIONS, PROVIDER_CONFIG, isApiKeyProvider, getConversationNotice } from '@renderer/lib/voice/registry/catalog'
 import { useState, useCallback, type ReactNode } from 'react'
 import {
   Select,
@@ -7,198 +7,28 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@renderer/components/ui/select'
-import { Input } from '@renderer/components/ui/input'
-import { Label } from '@renderer/components/ui/label'
 import { Button } from '@renderer/components/ui/button'
 import { Switch } from '@renderer/components/ui/switch'
 import { Alert, AlertDescription } from '@renderer/components/ui/alert'
 import { useSettings, useUpdateSettings } from '@renderer/hooks/use-settings'
 import { useUserSettings, useUpdateUserSettings } from '@renderer/hooks/use-user-settings'
 import { useUser } from '@renderer/context/user-context'
-import { useDialogs } from '@renderer/context/dialog-context'
-import { apiFetch } from '@renderer/lib/api'
-import { AlertTriangle, Eye, EyeOff, Check, Loader2, ExternalLink, Square, Volume2 } from 'lucide-react'
+import { AlertTriangle, Loader2, Square, Volume2 } from 'lucide-react'
 import { useIsTtsConfigured, useVoiceConversationEngine, useTtsVoices, useVoiceInput } from '@renderer/hooks/use-voice-input'
 import { readAloud } from '@renderer/lib/voice/services/read-aloud'
 import { useReadAloud } from '@renderer/hooks/use-read-aloud'
 import { VoiceInputButton, VoiceInputError } from '@renderer/components/ui/voice-input-button'
 import { usePlatformAuthStatus } from '@renderer/hooks/use-platform-auth'
-import type { ApiKeyStatus, VoiceProvider } from '@shared/lib/config/settings'
+import type { VoiceProvider } from '@shared/lib/config/settings'
 import { LEGACY_VOICE_PROVIDERS, STT_PROVIDERS, TTS_PROVIDERS, LIVE_PROVIDERS } from '@shared/lib/voice/provider-types'
 import { supportsLegacyChainedCall, voiceRouting, type VoiceRouting } from '@shared/lib/voice/routing'
 import { TTS_SPEEDS, resolveHoldSound, resolveTtsSpeed, resolveUserMusic, type TtsVoiceInfo } from '@shared/lib/voice/tts-preferences'
 import { userMusicSupported } from '@renderer/hooks/use-user-music'
 import { offersLocalVoiceModels } from '@renderer/lib/capabilities'
 import { MicrophoneSettings } from './microphone-settings'
-import { LocalVoiceModels, useLocalModels, type LocalModelsStatus } from './local-voice-models'
-import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
-
-function VoiceApiKeyInput({ provider, disabled }: { provider: ApiKeyProvider; disabled: boolean }) {
-  const { data: settings } = useSettings()
-  const updateSettings = useUpdateSettings()
-  const config = PROVIDER_CONFIG[provider]
-
-  const [apiKeyInput, setApiKeyInput] = useState('')
-  const [showApiKey, setShowApiKey] = useState(false)
-  const [isValidating, setIsValidating] = useState(false)
-  const [validationResult, setValidationResult] = useState<{ valid: boolean; error?: string } | null>(null)
-  const [isRemoving, setIsRemoving] = useState(false)
-
-  const apiKeyStatus: ApiKeyStatus | undefined = settings?.apiKeyStatus?.[config.statusField]
-  const isBusy = isValidating || isRemoving
-
-  const handleValidateAndSave = async () => {
-    if (!apiKeyInput.trim()) return
-    setIsValidating(true)
-    setValidationResult(null)
-
-    try {
-      const res = await apiFetch('/api/settings/validate-stt-key', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ provider, apiKey: apiKeyInput.trim() }),
-      })
-      const result = await res.json()
-      setValidationResult(result)
-
-      if (result.valid) {
-        await updateSettings.mutateAsync({
-          apiKeys: { [config.apiKeyField]: apiKeyInput.trim() },
-        })
-        if (voiceRouting(settings?.voice).tts === provider) readAloud.resetConnection()
-        setApiKeyInput('')
-        setShowApiKey(false)
-      }
-    } catch {
-      setValidationResult({ valid: false, error: 'Failed to validate API key' })
-    } finally {
-      setIsValidating(false)
-    }
-  }
-
-  const handleRemoveApiKey = async () => {
-    setIsRemoving(true)
-    try {
-      await updateSettings.mutateAsync({
-        apiKeys: { [config.apiKeyField]: '' },
-      })
-      if (voiceRouting(settings?.voice).tts === provider) readAloud.resetConnection()
-      setValidationResult(null)
-    } catch (error) {
-      console.error('Failed to remove API key:', error)
-    } finally {
-      setIsRemoving(false)
-    }
-  }
-
-  return (
-    <div className="space-y-2">
-      <Label htmlFor={`${provider}-api-key`}>
-        {VOICE_PROVIDER_OPTIONS.find(p => p.value === provider)?.label} API Key
-      </Label>
-
-      {apiKeyStatus?.isConfigured && (
-        <div className="flex items-center gap-2">
-          <span
-            className={`text-xs px-2 py-0.5 rounded-full ${
-              apiKeyStatus.source === 'settings'
-                ? 'bg-green-500/10 text-green-700 dark:text-green-400'
-                : 'bg-blue-500/10 text-blue-700 dark:text-blue-400'
-            }`}
-          >
-            {apiKeyStatus.source === 'settings'
-              ? 'Using saved setting'
-              : 'Using environment variable'}
-          </span>
-        </div>
-      )}
-
-      <div className="relative">
-        <Input
-          id={`${provider}-api-key`}
-          type={showApiKey ? 'text' : 'password'}
-          value={apiKeyInput}
-          onChange={(e) => {
-            setApiKeyInput(e.target.value)
-            setValidationResult(null)
-          }}
-          placeholder={apiKeyStatus?.isConfigured ? '••••••••••••••••' : config.placeholder}
-          className="pr-10"
-          disabled={disabled || isBusy}
-        />
-        <button
-          type="button"
-          onClick={() => setShowApiKey(!showApiKey)}
-          className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-          disabled={disabled || isBusy}
-        >
-          {showApiKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-        </button>
-      </div>
-
-      {validationResult && (
-        <Alert variant={validationResult.valid ? 'default' : 'destructive'}>
-          {validationResult.valid ? (
-            <Check className="h-4 w-4" />
-          ) : (
-            <AlertTriangle className="h-4 w-4" />
-          )}
-          <AlertDescription>
-            {validationResult.valid
-              ? 'API key is valid and has been saved.'
-              : validationResult.error || 'Invalid API key'}
-          </AlertDescription>
-        </Alert>
-      )}
-
-      <p className="text-xs text-muted-foreground">
-        {apiKeyStatus?.source === 'settings'
-          ? 'Your API key is saved locally. Enter a new key to replace it.'
-          : apiKeyStatus?.source === 'env'
-            ? `Save a key here to override the ${config.envVar} environment variable.`
-            : (
-              <>
-                Get your API key from the{' '}
-                <a
-                  href={config.dashboardUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-primary hover:underline inline-flex items-center gap-1"
-                >
-                  {config.dashboardLabel}
-                  <ExternalLink className="h-3 w-3" />
-                </a>
-              </>
-            )}
-      </p>
-
-      <div className="flex gap-2">
-        {apiKeyInput.trim() && (
-          <Button size="sm" onClick={handleValidateAndSave} disabled={isBusy}>
-            {isValidating ? (
-              <>
-                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                Validating...
-              </>
-            ) : (
-              'Validate & save'
-            )}
-          </Button>
-        )}
-        {apiKeyStatus?.source === 'settings' && (
-          <Button
-            size="sm"
-            variant="soft"
-            onClick={handleRemoveApiKey}
-            disabled={isBusy}
-          >
-            {isRemoving ? 'Removing...' : 'Remove saved key'}
-          </Button>
-        )}
-      </div>
-    </div>
-  )
-}
+import { useLocalModels, type LocalModelsStatus } from './local-voice-models'
+import { SettingField, SettingRow, SettingsCard, SettingsSection } from './setting-row'
+import { VoiceConnections, type UnavailableReasons } from './voice-connections'
 
 function VoiceTest() {
   const [transcript, setTranscript] = useState('')
@@ -427,32 +257,32 @@ function PersonalVoiceSection({ heading, offerWorkspaceDefault }: { heading: str
 
 /**
  * Admin, shared deployments only: what people hear until they pick their own
- * voice. The status endpoint already resolves the stored default against the
- * provider's catalogue (and a settings save invalidates it), so it is read
- * from there rather than re-derived from the raw setting.
+ * voice. It belongs to the connection that reads aloud, so it sits in that
+ * connection's section. The status endpoint already resolves the stored default
+ * against the provider's catalogue (and a settings save invalidates it), so it
+ * is read from there rather than re-derived from the raw setting.
  */
-function DefaultVoiceSection({ disabled }: { disabled: boolean }) {
+function DefaultVoiceField({ disabled }: { disabled: boolean }) {
   const { voices, defaultVoice } = useTtsVoices()
   const updateSettings = useUpdateSettings()
-
+  if (voices.length === 0) return null
   return (
-    <SettingsSection title="Default voice" data-testid="default-voice-section">
-      <SettingsCard>
-        <SettingRow
-          name="Voice for anyone who hasn't picked their own"
-          htmlFor="tts-default-voice"
-          right={
-            <VoicePicker
-              id="tts-default-voice"
-              voices={voices}
-              value={defaultVoice ?? null}
-              disabled={disabled}
-              onChange={(ttsVoice) => { if (ttsVoice) updateSettings.mutate({ voice: { ttsVoice } }, { onSuccess: () => readAloud.restart() }) }}
-            />
-          }
-        />
-      </SettingsCard>
-    </SettingsSection>
+    <div data-testid="default-voice-setting">
+      <SettingField
+        name="Default voice"
+        help="What everyone hears until they pick their own voice."
+        htmlFor="tts-default-voice"
+        right={
+          <VoicePicker
+            id="tts-default-voice"
+            voices={voices}
+            value={defaultVoice ?? null}
+            disabled={disabled}
+            onChange={(ttsVoice) => { if (ttsVoice) updateSettings.mutate({ voice: { ttsVoice } }, { onSuccess: () => readAloud.restart() }) }}
+          />
+        }
+      />
+    </div>
   )
 }
 
@@ -463,30 +293,12 @@ const routes = {
 } satisfies Record<keyof VoiceRouting, { label: string; providers: readonly VoiceProvider[]; help: string }>
 
 const apiKeyProviders = VOICE_PROVIDER_OPTIONS.map(p => p.value).filter(isApiKeyProvider)
-type UnavailableReasons = Partial<Record<VoiceProvider | 'chained', string>>
 
 /** Local needs no key: it can dictate or speak once a model for that is downloaded. */
 function localUnavailable(offered: boolean, status: LocalModelsStatus | undefined, kind: 'stt' | 'tts'): string | undefined {
   if (!offered) return 'Not available on this server'
   if (status && !status.models.some(model => model.kind === kind && model.installed)) return 'Download a model'
   return undefined
-}
-
-function LocalConnectionRow({ status, open, onToggle }: { status: LocalModelsStatus | undefined; open: boolean; onToggle: () => void }) {
-  const installed = status?.models.filter(model => model.installed) ?? []
-  return (
-    <SettingRow
-      name="Local"
-      status={status && (installed.length
-        ? `Downloaded: ${installed.map(model => model.label).join(', ')}`
-        : 'Download a model to use speech models on this computer.')}
-      right={
-        <Button size="sm" variant="soft" onClick={onToggle} aria-expanded={open} data-testid="local-voice-models-toggle">
-          {open ? 'Hide models' : 'Models'}
-        </Button>
-      }
-    />
-  )
 }
 
 function ProviderRow({ role, routing, unavailable, disabled, legacy }: {
@@ -570,7 +382,6 @@ function ProviderRow({ role, routing, unavailable, disabled, legacy }: {
 
 export function VoiceTab() {
   const { isAuthMode, isAdmin } = useUser()
-  const { openSettings } = useDialogs()
   // Provider and key are deployment-wide, so admins only. The personal
   // section is everyone's — it is the whole tab for members. The settings
   // endpoint is admin-only too, so members must not even ask for it.
@@ -585,7 +396,6 @@ export function VoiceTab() {
   const legacy = !settings?.voice?.routing
   const localOffered = offersLocalVoiceModels()
   const { data: localModels } = useLocalModels({ enabled: showAdminFeatures && localOffered })
-  const [localOpen, setLocalOpen] = useState<boolean | null>(null)
   const unavailable: UnavailableReasons = {}
   if (!isPlatformConnected) unavailable.platform = 'Sign in required'
   for (const provider of apiKeyProviders) {
@@ -601,8 +411,6 @@ export function VoiceTab() {
   }
   if (!routing.stt || !routing.tts) unavailableFor.conversation.chained = 'Choose both speech providers to use this mode.'
   else if (unavailableFor.stt[routing.stt] || unavailableFor.tts[routing.tts]) unavailableFor.conversation.chained = 'Connect both speech providers to use this mode.'
-  // Open by default where Local is in use; otherwise one click away.
-  const showLocalModels = localOpen ?? (routing.stt === 'local' || routing.tts === 'local')
 
   return (
     <div className="space-y-6">
@@ -616,6 +424,18 @@ export function VoiceTab() {
             ))}
           </SettingsCard>
         </SettingsSection>
+      )}
+
+      {showAdminFeatures && (
+        <VoiceConnections
+          routing={routing}
+          unavailableFor={unavailableFor}
+          platformConnected={isPlatformConnected}
+          localOffered={localOffered}
+          localModels={localModels}
+          disabled={isLoading}
+          ttsSettings={ttsAvailable && isAuthMode ? <DefaultVoiceField disabled={isLoading} /> : undefined}
+        />
       )}
 
       {(ttsAvailable || conversationEngine) && (
@@ -633,38 +453,12 @@ export function VoiceTab() {
         </p>
       )}
 
-      {showAdminFeatures && (
-        <>
-          <SettingsSection title="Connections">
-            <SettingsCard>
-              <SettingRow
-                name="Platform"
-                status={unavailable.platform ?? 'Connected'}
-                right={<Button size="sm" variant="soft" onClick={() => openSettings('platform')}>Account settings</Button>}
-              />
-              {apiKeyProviders.map(provider => (
-                <div className="py-3 px-4" key={provider}>
-                  <VoiceApiKeyInput provider={provider} disabled={isLoading} />
-                </div>
-              ))}
-              {localOffered && (
-                <LocalConnectionRow status={localModels} open={showLocalModels} onToggle={() => setLocalOpen(!showLocalModels)} />
-              )}
-            </SettingsCard>
-          </SettingsSection>
-
-          {localOffered && showLocalModels && <LocalVoiceModels />}
-
-          {ttsAvailable && isAuthMode && <DefaultVoiceSection disabled={isLoading} />}
-
-          {routing.stt && !unavailableFor.stt[routing.stt] && (
-            <SettingsSection title="Test">
-              <SettingsCard className="py-3 px-4">
-                <VoiceTest />
-              </SettingsCard>
-            </SettingsSection>
-          )}
-        </>
+      {showAdminFeatures && routing.stt && !unavailableFor.stt[routing.stt] && (
+        <SettingsSection title="Test">
+          <SettingsCard className="py-3 px-4">
+            <VoiceTest />
+          </SettingsCard>
+        </SettingsSection>
       )}
     </div>
   )

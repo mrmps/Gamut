@@ -2,7 +2,7 @@
 
 The **Local** voice provider runs open speech models on the machine that serves the API, with nothing sent to a vendor and no API key. It can be the speech-to-text provider (dictation, transcription of WAV attachments), the text-to-speech provider (read-aloud), or both, and voice mode's chained engine composes whichever two are selected. Nothing is bundled: an admin downloads models in Settings → Voice.
 
-Code: `src/shared/lib/voice/local/`, plus the dictation socket (`src/main/local-voice-socket.ts`), the worker launcher for Electron (`src/main/voice-worker-launcher.ts`), the routes (`src/api/routes/voice-local.ts`) and the renderer's adapter and settings (`src/renderer/lib/voice/providers/local/`, `src/renderer/components/settings/local-voice-models.tsx`).
+Code: `src/shared/lib/voice/local/`, plus the dictation socket (`src/main/local-voice-socket.ts`), the worker launcher for Electron (`src/main/voice-worker-launcher.ts`), the routes (`src/api/routes/voice-local.ts`) and the renderer's adapter and settings (`src/renderer/lib/voice/providers/local/`, `src/renderer/components/settings/local-voice-models.tsx`, inside `voice-connections.tsx`).
 
 ## How it fits the voice seams
 
@@ -15,7 +15,7 @@ Code: `src/shared/lib/voice/local/`, plus the dictation socket (`src/main/local-
 | Voice mode | Nothing of its own: the chained engine uses Local for whichever role it is selected for. |
 | Chat voice notes | `transcribe()`: WAV only. Any other format reads as no transcript, so the chat keeps the attachment, as with a provider that cannot transcribe files. |
 | Which model dictates | `voice.connections.local.sttModel`, set by `PUT /api/voice/local/models/:id/dictation`; the first downloaded speech-to-text model (catalog order) until one is picked. |
-| Settings | Connections → Local opens the model list (download with progress, cancel, delete, the dictation model). The selectors disable Local for a role until a model for it is downloaded. |
+| Settings | Each voice connection is a folding section holding all of its settings (`voice-connections.tsx`); Local's holds the model list (download with progress, cancel, delete, the dictation model). A connection in use that cannot serve its role opens by itself. The selectors disable Local for a role until a model for it is downloaded. |
 | Capability | Server capability `canRunVoiceModels`: every desktop build, the Mac App Store build included (the models are data in its container and the native library ships signed in the bundle), and web deployments; not Cloudflare. The renderer asks `offersLocalVoiceModels()`. |
 | Clients older than `capabilities` | Shipped iOS and watch builds know only the vendors' protocols, so `/api/voice/configured` leaves a Local speech-to-text provider out of the legacy `configured` flag, and the flat `sttProvider` projection names only legacy providers. |
 

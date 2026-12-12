@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { fireEvent, screen } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '@renderer/test/test-utils'
 import { OPENAI_TTS_VOICES } from '@shared/lib/voice/openai-voices'
 import type { VoiceRouting } from '@shared/lib/voice/routing'
@@ -80,9 +80,15 @@ vi.mock('@renderer/lib/capabilities', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@renderer/lib/capabilities')>()),
   offersLocalVoiceModels: () => state.localOffered,
 }))
+vi.mock('@renderer/lib/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@renderer/lib/api')>()),
+  apiFetch: vi.fn(async () => new Response(JSON.stringify({ valid: true }))),
+}))
 vi.mock('./local-voice-models', () => ({
+  useRefreshVoiceOnInstall: () => {},
   useLocalModels: ({ enabled }: { enabled?: boolean } = {}) => ({
     data: enabled ? {
+      supported: true,
       models: [
         { id: 'nemotron-en', kind: 'stt', label: 'Nemotron Speech (English)', installed: state.localInstalled.includes('nemotron-en') },
         { id: 'pocket-tts', kind: 'tts', label: 'Pocket TTS', installed: state.localInstalled.includes('pocket-tts') },
@@ -95,6 +101,14 @@ vi.mock('@renderer/components/ui/voice-input-button', () => ({
   VoiceInputButton: () => null,
   VoiceInputError: () => null,
 }))
+
+const connection = (provider: string) => screen.getByTestId(`voice-connection-${provider}`)
+/** Folds a connection's section open, or shut again. */
+function toggleConnection(provider: string) {
+  const section = connection(provider)
+  fireEvent.click(within(section).getAllByRole('button')[0])
+  return section
+}
 
 describe('VoiceTab', () => {
   beforeEach(() => {
@@ -111,6 +125,8 @@ describe('VoiceTab', () => {
     state.localInstalled = []
     updateSettings.mockReset()
     updateUserSettings.mockReset()
+    resetConnection.mockReset()
+    readAloudRestart.mockReset()
     useSettingsCalls.length = 0
   })
 
@@ -118,9 +134,13 @@ describe('VoiceTab', () => {
     state.routing = { stt: null, tts: null, conversation: null }
     state.openaiConfigured = false
     renderWithProviders(<VoiceTab />)
-    expect(screen.getByLabelText('OpenAI API Key')).toBeEnabled()
-    expect(screen.getByLabelText('Deepgram API Key')).toBeEnabled()
-    expect(screen.getByRole('button', { name: 'Account settings' })).toBeEnabled()
+    // Nothing is in use, so every connection is folded, its header saying how it stands.
+    expect(connection('openai')).toHaveTextContent('No API key')
+    expect(connection('deepgram')).toHaveTextContent('API key saved')
+    expect(connection('platform')).toHaveTextContent('Sign in required')
+    expect(screen.queryByLabelText('API key')).toBeNull()
+    expect(within(toggleConnection('openai')).getByLabelText('API key')).toBeEnabled()
+    expect(within(toggleConnection('platform')).getByRole('button', { name: 'Account settings' })).toBeEnabled()
     fireEvent.click(screen.getByLabelText(label))
     const openai = screen.getByRole('option', { name: /OpenAI.*Requires API key/ })
     expect(openai).toHaveAttribute('aria-disabled', 'true')
@@ -139,6 +159,10 @@ describe('VoiceTab', () => {
     renderWithProviders(<VoiceTab />)
     expect(screen.getByLabelText('Speech-to-text')).toHaveTextContent('OpenAI')
     expect(screen.getByText('Requires API key')).toBeVisible()
+    // The connection in use that cannot serve opens by itself, at its key.
+    expect(connection('openai')).toHaveTextContent('No API key')
+    expect(within(connection('openai')).getByLabelText('API key')).toBeVisible()
+    expect(within(connection('deepgram')).queryByLabelText('API key')).toBeNull()
     expect(screen.queryByText('Test')).toBeNull()
     fireEvent.click(screen.getByLabelText('Voice mode'))
     expect(screen.getByRole('option', { name: /Chained.*Connect both/ })).toHaveAttribute('aria-disabled', 'true')
@@ -150,8 +174,11 @@ describe('VoiceTab', () => {
     renderWithProviders(<VoiceTab />)
     expect(screen.getByLabelText('Speech-to-text')).toHaveTextContent('Deepgram')
     expect(screen.getByLabelText('Text-to-speech')).toHaveTextContent('OpenAI')
-    expect(screen.getByLabelText('OpenAI API Key')).toBeInTheDocument()
-    expect(screen.getByLabelText('Deepgram API Key')).toBeInTheDocument()
+    // Each connection's header names the roles it serves.
+    expect(within(connection('deepgram')).getByText('Speech-to-text')).toBeInTheDocument()
+    expect(within(connection('openai')).getByText('Text-to-speech')).toBeInTheDocument()
+    expect(within(connection('openai')).getByText('Voice mode')).toBeInTheDocument()
+    expect(within(connection('platform')).queryByText('Voice mode')).toBeNull()
     fireEvent.click(screen.getByLabelText('Voice mode'))
     expect(screen.queryByRole('option', { name: /Deepgram/ })).toBeNull()
     fireEvent.click(screen.getByRole('option', { name: /Chained/ }))
@@ -185,7 +212,7 @@ describe('VoiceTab', () => {
     expect(screen.getByLabelText('Speed')).toBeInTheDocument()
     expect(screen.queryByLabelText('Provider')).toBeNull()
     expect(screen.queryByText('Connections')).toBeNull()
-    expect(screen.queryByTestId('default-voice-section')).toBeNull()
+    expect(screen.queryByTestId('default-voice-setting')).toBeNull()
     expect(screen.queryByText('Test')).toBeNull()
     // The settings endpoint is admin-only: a member's tab must never request it.
     expect(useSettingsCalls.length).toBeGreaterThan(0)
@@ -207,14 +234,22 @@ describe('VoiceTab', () => {
     renderWithProviders(<VoiceTab />)
     expect(screen.getByTestId('personal-voice-section')).toBeInTheDocument()
     expect(screen.getByLabelText('Provider')).toBeInTheDocument()
-    expect(screen.getByTestId('default-voice-section')).toBeInTheDocument()
+    // The default voice is the reading connection's own setting, in its section.
+    expect(within(toggleConnection('openai')).queryByTestId('default-voice-setting')).toBeNull()
+    const deepgram = toggleConnection('deepgram')
+    expect(within(deepgram).getByTestId('default-voice-setting')).toBeInTheDocument()
+    fireEvent.click(within(deepgram).getByLabelText('Default voice'))
+    fireEvent.click(screen.getByRole('option', { name: /Luna/ }))
+    expect(updateSettings).toHaveBeenCalledWith({ voice: { ttsVoice: 'aura-2-luna-en' } }, expect.anything())
+    expect(updateUserSettings).not.toHaveBeenCalled()
   })
 
   it('a local install has one person, so there is no separate default voice', () => {
     renderWithProviders(<VoiceTab />)
     expect(screen.getByText('Playback')).toBeInTheDocument()
     expect(screen.getByLabelText('Provider')).toBeInTheDocument()
-    expect(screen.queryByTestId('default-voice-section')).toBeNull()
+    toggleConnection('deepgram')
+    expect(screen.queryByTestId('default-voice-setting')).toBeNull()
   })
 
   it('shows the workspace default until the user picks, then their own pick and pace', () => {
@@ -252,8 +287,23 @@ describe('VoiceTab', () => {
     expect(screen.getByRole('option', { name: /Platform/ })).toHaveTextContent('GPT-Live')
     expect(screen.getByText(/Uses OpenAI voice via your platform connection/)).toBeInTheDocument()
     expect(screen.getByText(/No API key required/)).toBeInTheDocument()
-    expect(screen.getByLabelText('OpenAI API Key')).toBeInTheDocument()
-    expect(screen.getByLabelText('Deepgram API Key')).toBeInTheDocument()
+    expect(connection('platform')).toHaveTextContent('Signed in')
+  })
+
+  it('a new key for the connection that reads aloud drops the reader\'s cached credentials', async () => {
+    state.routing = { stt: 'deepgram', tts: 'openai', conversation: 'chained' }
+    renderWithProviders(<VoiceTab />)
+    const deepgram = toggleConnection('deepgram')
+    fireEvent.change(within(deepgram).getByLabelText('API key'), { target: { value: 'dg-new' } })
+    fireEvent.click(within(deepgram).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(updateSettings).toHaveBeenCalledWith({ apiKeys: { deepgramApiKey: 'dg-new' } }))
+    expect(resetConnection).not.toHaveBeenCalled()
+
+    const openai = toggleConnection('openai')
+    fireEvent.change(within(openai).getByLabelText('API key'), { target: { value: 'sk-new' } })
+    fireEvent.click(within(openai).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(updateSettings).toHaveBeenCalledWith({ apiKeys: { openaiApiKey: 'sk-new' } }))
+    await waitFor(() => expect(resetConnection).toHaveBeenCalledOnce())
   })
 
   it('offers OpenAI read-aloud voices while explaining the separate Live voice', () => {
@@ -347,7 +397,7 @@ describe('VoiceTab', () => {
   it('offers Local only where the server can run speech models', () => {
     state.routing = { stt: 'deepgram', tts: 'deepgram', conversation: 'chained' }
     renderWithProviders(<VoiceTab />)
-    expect(screen.queryByRole('button', { name: 'Models' })).toBeNull()
+    expect(screen.queryByTestId('voice-connection-local')).toBeNull()
     fireEvent.click(screen.getByLabelText('Speech-to-text'))
     expect(screen.getByRole('option', { name: /Local.*Not available on this server/ })).toHaveAttribute('aria-disabled', 'true')
   })
@@ -368,21 +418,22 @@ describe('VoiceTab', () => {
     expect(screen.getByRole('option', { name: /Chained.*Connect both/ })).toHaveAttribute('aria-disabled', 'true')
   })
 
-  it('lists Local under connections, with its models open where it is in use', () => {
+  it('folds Local\'s models into its own section, which opens by itself only when Local cannot serve', () => {
     state.localOffered = true
     state.localInstalled = ['nemotron-en', 'pocket-tts']
-    state.routing = { stt: 'deepgram', tts: 'deepgram', conversation: 'chained' }
+    state.routing = { stt: 'deepgram', tts: 'local', conversation: 'chained' }
     const { unmount } = renderWithProviders(<VoiceTab />)
-    expect(screen.getByText('Downloaded: Nemotron Speech (English), Pocket TTS')).toBeVisible()
+    expect(connection('local')).toHaveTextContent('Downloaded: Nemotron Speech (English), Pocket TTS')
+    expect(within(connection('local')).getByText('Text-to-speech')).toBeInTheDocument()
     expect(screen.queryByTestId('local-voice-model-list')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Models' }))
-    expect(screen.getByTestId('local-voice-model-list')).toBeVisible()
-    fireEvent.click(screen.getByRole('button', { name: 'Hide models' }))
+    expect(within(toggleConnection('local')).getByTestId('local-voice-model-list')).toBeVisible()
+    toggleConnection('local')
     expect(screen.queryByTestId('local-voice-model-list')).toBeNull()
     unmount()
 
-    state.routing = { stt: 'deepgram', tts: 'local', conversation: 'chained' }
+    // Its text-to-speech model is gone: the section opens, where one can be downloaded.
+    state.localInstalled = ['nemotron-en']
     renderWithProviders(<VoiceTab />)
-    expect(screen.getByTestId('local-voice-model-list')).toBeVisible()
+    expect(within(connection('local')).getByTestId('local-voice-model-list')).toBeVisible()
   })
 })

@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type HTMLAttributes, type ReactNode } from 'react'
 import { Check, Download, ExternalLink, Loader2, Trash2, X } from 'lucide-react'
 import { Button } from '@renderer/components/ui/button'
 import { Progress } from '@renderer/components/ui/progress'
@@ -8,7 +8,6 @@ import type { LocalVoiceModel } from '@shared/lib/voice/local/catalog'
 import type { LocalModelDownload } from '@shared/lib/voice/local/model-download'
 import type { WorkerRuntimeInfo } from '@shared/lib/voice/local/worker-protocol'
 import type { GpuRuntimeStatus } from '@shared/lib/voice/local/gpu-runtime'
-import { SettingsCard, SettingsSection } from './setting-row'
 import { RadioIndicator } from './provider-card'
 
 export interface LocalModelsStatus {
@@ -69,13 +68,13 @@ function ModelRow({ model, download, selected, onSelect, busy, act }: {
   const percent = download && download.totalBytes ? (download.completedBytes / download.totalBytes) * 100 : 0
   const details = (
     <div className="min-w-0 space-y-0.5">
-      <div className="flex items-center gap-2 text-sm font-medium">
+      <div className="flex items-center gap-2 text-xs font-medium">
         {model.label}
         {model.installed && !onSelect && (
           <span className="text-xs px-2 py-0.5 rounded-full bg-green-500/10 text-green-700 dark:text-green-400">Downloaded</span>
         )}
       </div>
-      <p className="text-xs text-muted-foreground">{model.description}</p>
+      <p className="text-[11px] text-muted-foreground">{model.description}</p>
       <p className="text-[11px] text-muted-foreground">
         {megabytes(model.archive.sizeBytes)} download · {megabytes(model.installedBytes)} on disk · {model.languageSummary} ·{' '}
         <a
@@ -149,32 +148,46 @@ function ModelRow({ model, download, selected, onSelect, busy, act }: {
   )
 }
 
-/** Settings → Voice for the Local provider: which models are on this computer, and getting more. */
+/**
+ * An install or delete that lands changes what voice can do (dictation, voices, the Test row).
+ * Called where the Local connection is always mounted, so it runs while its models are folded away.
+ */
+export function useRefreshVoiceOnInstall(status: LocalModelsStatus | undefined) {
+  const queryClient = useQueryClient()
+  const installedCount = status?.models.filter((model) => model.installed).length
+  const lastInstalled = useRef(installedCount)
+  useEffect(() => {
+    if (installedCount !== undefined && lastInstalled.current !== undefined && installedCount !== lastInstalled.current) {
+      void queryClient.invalidateQueries({ queryKey: ['voice-configured'] })
+    }
+    lastInstalled.current = installedCount
+  }, [installedCount, queryClient])
+}
+
+const LIST_CLASS = 'rounded-card border border-border/60 divide-y divide-border/50 overflow-hidden'
+
+function ModelGroup({ title, help, children, ...props }: { title: string; help: string; children: ReactNode } & HTMLAttributes<HTMLDivElement>) {
+  return (
+    <div className="space-y-2" {...props}>
+      <div>
+        <div className="text-xs font-medium">{title}</div>
+        <p className="text-[11px] text-muted-foreground mt-0.5">{help}</p>
+      </div>
+      {children}
+    </div>
+  )
+}
+
+/** The Local connection's settings: which models are on this computer, getting more, and the one dictation uses. */
 export function LocalVoiceModels() {
   const { data, isLoading, error } = useLocalModels()
   const queryClient = useQueryClient()
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
-  const installedCount = data?.models.filter((model) => model.installed).length ?? 0
-  const lastInstalled = useRef(installedCount)
 
-  // An install that lands changes what voice can do: dictation, voices, the Test row.
-  useEffect(() => {
-    if (installedCount !== lastInstalled.current) {
-      lastInstalled.current = installedCount
-      void queryClient.invalidateQueries({ queryKey: ['voice-configured'] })
-    }
-  }, [installedCount, queryClient])
-
-  if (isLoading) return <SettingsSection title="Local models"><SettingsCard className="py-3 px-4"><Loader2 className="h-4 w-4 animate-spin" /></SettingsCard></SettingsSection>
-  if (error || !data) return <SettingsSection title="Local models"><SettingsCard className="py-3 px-4 text-sm text-destructive">{error instanceof Error ? error.message : 'Voice models could not be loaded.'}</SettingsCard></SettingsSection>
-  if (!data.supported) {
-    return (
-      <SettingsSection title="Local models">
-        <SettingsCard className="py-3 px-4 text-sm text-muted-foreground">This server cannot run speech models. Pick another provider.</SettingsCard>
-      </SettingsSection>
-    )
-  }
+  if (isLoading) return <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" aria-label="Loading models" />
+  if (error || !data) return <p className="text-xs text-destructive">{error instanceof Error ? error.message : 'Voice models could not be loaded.'}</p>
+  if (!data.supported) return <p className="text-xs text-muted-foreground">This server cannot run speech models. Pick another provider.</p>
 
   /** One request at a time; what went wrong shows above the lists until the next one. */
   const request = async (path: string, method: 'POST' | 'PUT' | 'DELETE', failure: string) => {
@@ -216,15 +229,14 @@ export function LocalVoiceModels() {
 
   return (
     <>
-      {actionError && <p className="px-1 text-xs text-destructive" role="alert" data-testid="local-voice-action-error">{actionError}</p>}
-      <SettingsSection title="Local speech-to-text models" data-testid="local-voice-stt-models">
-        <p className="text-[11px] text-muted-foreground px-1">When Local is the speech-to-text provider, it uses the model you choose.</p>
-        <SettingsCard className="divide-y" role="radiogroup" aria-label="Dictation model">{group('stt')}</SettingsCard>
-      </SettingsSection>
-      <SettingsSection title="Local text-to-speech models" data-testid="local-voice-tts-models">
-        <SettingsCard className="divide-y">{group('tts')}</SettingsCard>
-      </SettingsSection>
-      <p className="px-1 text-[11px] text-muted-foreground flex items-center gap-1" data-testid="local-voice-runtime">
+      {actionError && <p className="text-xs text-destructive" role="alert" data-testid="local-voice-action-error">{actionError}</p>}
+      <ModelGroup title="Speech-to-text model" help="Dictation and voice mode use the model you pick." data-testid="local-voice-stt-models">
+        <div className={LIST_CLASS} role="radiogroup" aria-label="Dictation model">{group('stt')}</div>
+      </ModelGroup>
+      <ModelGroup title="Text-to-speech models" help="Each downloaded model adds its voices to the voice picker." data-testid="local-voice-tts-models">
+        <div className={LIST_CLASS}>{group('tts')}</div>
+      </ModelGroup>
+      <p className="text-[11px] text-muted-foreground flex items-center gap-1" data-testid="local-voice-runtime">
         {data.runtime?.provider === 'cuda' && <Check className="h-3 w-3" />}
         {runtimeLine(data)}
       </p>
